@@ -1,0 +1,193 @@
+import { describe, expect, it } from "vitest";
+import { groupAnswerKeysAtBack, scanKdpCompliance } from "../app/lib/kdp-compliance";
+import {
+  auditKdpKeywords,
+  calculateKdpRoyaltyForFormat,
+  solvePriceForTargetRoyalty,
+} from "../app/lib/kdp-math";
+import { encodeEan13Bits, formatIsbnDisplay, validateIsbn13 } from "../app/lib/qr-barcode";
+import {
+  computeReadinessScore,
+  computeWrapDimensions,
+  findDuplicatePairs,
+  getContrastTextColor,
+  getKdpGutterIn,
+  normalizeProject,
+} from "../app/lib/studio-types";
+
+function makeAsset(id: string, name: string, hash: string, dHash = "0000000000000000") {
+  return {
+    id,
+    name,
+    dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+    mimeType: "image/png" as const,
+    widthPx: 2550,
+    heightPx: 3300,
+    hash,
+    dHash,
+    approved: true,
+    promptNote: "",
+    aiDisclosed: true,
+  };
+}
+
+describe("KDP Wrap & Gutter Math", () => {
+  it("computes standard paperback wrap dimensions and gutter", () => {
+    const p = normalizeProject({
+      id: "t1",
+      title: "Test Book",
+      trimWidthIn: 8.5,
+      trimHeightIn: 11,
+      paperStock: "white",
+      includeBlankBacks: true,
+      pages: Array.from({ length: 20 }, (_, i) => makeAsset(`p${i}`, `p${i}.png`, `h${i}`)),
+    });
+    const wrap = computeWrapDimensions(p);
+    expect(wrap.estPages).toBe(40);
+    expect(wrap.isEvenPageCount).toBe(true);
+    expect(wrap.gutterIn).toBe(0.375);
+    expect(wrap.spineIn).toBeCloseTo(40 * 0.002252, 4);
+    expect(wrap.widthIn).toBeCloseTo(0.125 * 2 + 8.5 * 2 + wrap.spineIn, 4);
+  });
+
+  it("scales gutter with high page counts and supports hardcover boards", () => {
+    expect(getKdpGutterIn(100)).toBe(0.375);
+    expect(getKdpGutterIn(220)).toBe(0.5);
+    expect(getKdpGutterIn(400)).toBe(0.625);
+    expect(getKdpGutterIn(600)).toBe(0.75);
+
+    const hc = normalizeProject({
+      id: "hc",
+      bookFormat: "hardcover",
+      trimWidthIn: 6,
+      trimHeightIn: 9,
+      pages: Array.from({ length: 40 }, (_, i) => makeAsset(`p${i}`, `p${i}.png`, `h${i}`)),
+    });
+    const wrap = computeWrapDimensions(hc);
+    expect(wrap.bleedIn).toBe(0.591);
+    expect(wrap.spineIn).toBeGreaterThan(0.25);
+  });
+});
+
+describe("ISBN-13 Validation & EAN-13 Encoding", () => {
+  it("validates official ISBN-13 check digits and formats cleanly", () => {
+    expect(validateIsbn13("978-0-306-40615-7").valid).toBe(true);
+    expect(validateIsbn13("9780306406158").valid).toBe(false);
+    expect(validateIsbn13("12345").valid).toBe(false);
+    expect(formatIsbnDisplay("9780306406157")).toBe("978-0-30640-615-7");
+  });
+
+  it("encodes valid ISBN-13 into 95 EAN-13 modules", () => {
+    const encoded = encodeEan13Bits("9780306406157");
+    expect(encoded).not.toBeNull();
+    expect(encoded!.bits.length).toBe(95);
+    expect(encoded!.bits.startsWith("101")).toBe(true);
+    expect(encoded!.bits.endsWith("101")).toBe(true);
+  });
+});
+
+describe("Royalty Matrix & Goal Solver", () => {
+  it("computes paperback vs hardcover and Expanded Distribution", () => {
+    const p = normalizeProject({
+      id: "roy",
+      trimWidthIn: 8.5,
+      trimHeightIn: 11,
+      paperStock: "white",
+      listing: {
+        keywords: ["", "", "", "", "", "", ""],
+        descriptionHtml: "",
+        categories: "",
+        marketplace: "US",
+        listPrice: 12.99,
+      },
+      pages: Array.from({ length: 30 }, (_, i) => makeAsset(`p${i}`, `p${i}.png`, `h${i}`)),
+    });
+    const pb = calculateKdpRoyaltyForFormat(p, "paperback");
+    const hc = calculateKdpRoyaltyForFormat(p, "hardcover", 19.99);
+    expect(pb.royaltyRate).toBe(0.6);
+    expect(pb.expandedEligible).toBe(true);
+    expect(hc.printingCost).toBeGreaterThan(pb.printingCost);
+
+    const solvedPrice = solvePriceForTargetRoyalty(p, 4.0);
+    expect(calculateKdpRoyaltyForFormat(p, "paperback", solvedPrice).royaltyPerSale).toBeGreaterThanOrEqual(3.98);
+  });
+});
+
+describe("Compliance Scanner, Keywords, Duplicates & Score", () => {
+  it("flags restricted KDP terms and IP trademarks", () => {
+    const p = normalizeProject({
+      id: "comp",
+      title: "Free #1 Bestseller Disney Coloring Book",
+      listing: {
+        keywords: ["amazon kindle gift", "", "", "", "", "", ""],
+        descriptionHtml: "<p>Awesome!!</p>",
+        categories: "",
+        marketplace: "US",
+        listPrice: 7.99,
+      },
+    });
+    const issues = scanKdpCompliance(p);
+    expect(issues.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("audits repeated keywords overlapping the book title", () => {
+    const audit = auditKdpKeywords(
+      ["cute animals gift", "activity animals kids", "", "", "", "", ""],
+      "Cute Animal Coloring Book"
+    );
+    expect(audit.repeatedWords).toContain("cute");
+    expect(audit.repeatedWords).toContain("animals");
+  });
+
+  it("detects exact and perceptual near-duplicate illustrations", () => {
+    const pages = [
+      makeAsset("1", "a.png", "same", "ffffffffffffffff"),
+      makeAsset("2", "b.png", "same", "ffffffffffffffff"),
+      makeAsset("3", "c.png", "diff1", "0000000000000000"),
+      makeAsset("4", "d.png", "diff2", "0000000000000001"),
+    ];
+    const dups = findDuplicatePairs(pages);
+    expect(dups.some((d) => d.kind === "exact")).toBe(true);
+    expect(dups.some((d) => d.kind === "near" && d.distance === 1)).toBe(true);
+  });
+
+  it("groups answer keys and solution pages at the back of the book", () => {
+    const res = groupAnswerKeysAtBack([
+      { name: "maze-easy.png" },
+      { name: "maze-easy-solution.png" },
+      { name: "word-search.png" },
+      { name: "word-search-answer-key.png" },
+    ]);
+    expect(res.movedCount).toBe(2);
+    expect(res.reordered.map((x) => x.name)).toEqual([
+      "maze-easy.png",
+      "word-search.png",
+      "maze-easy-solution.png",
+      "word-search-answer-key.png",
+    ]);
+  });
+
+  it("picks WCAG contrast ink and computes high readiness score on complete books", () => {
+    expect(getContrastTextColor("#0f172a")).toBe("#ffffff");
+    expect(getContrastTextColor("#f8fafc")).toBe("#0f172a");
+
+    const p = normalizeProject({
+      id: "ready",
+      aiDisclosureNotes: "Reviewed manually.",
+      frontCover: makeAsset("fc", "front.png", "fc"),
+      backCover: makeAsset("bc", "back.png", "bc"),
+      listing: {
+        keywords: ["k1", "k2", "k3", "k4", "k5", "k6", "k7"],
+        descriptionHtml: "<p>A wonderful coloring book for creative kids!</p>",
+        categories: "Kids Coloring",
+        marketplace: "US",
+        listPrice: 9.99,
+      },
+      pages: Array.from({ length: 14 }, (_, i) =>
+        makeAsset(`p${i}`, `p${i}.png`, `h${i}`, i.toString(16).padStart(16, "a"))
+      ),
+    });
+    const report = computeReadinessScore(p);
+    expect(report.score).toBeGreaterThanOrEqual(85);
+  });
+});

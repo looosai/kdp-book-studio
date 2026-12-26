@@ -1,0 +1,92 @@
+@import "tailwindcss";
+
+:root {
+  --background: #ffffff;
+  --foreground: #171717;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #0a0a0a;
+    --foreground: #ededed;
+  }
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: Arial, Helvetica, sans-serif;
+}
+
+/* Native dark palette overrides (keeps brand gradients, photos & icons true-color) */
+.studio-dark {
+  background-color: #0b1020 !important;
+  color: #e2e8f0 !important;
+  color-scheme: dark;
+}
+
+.studio-dark main .bg-white,
+.studio-dark .bg-white\/95 {
+  background-color: #11182c !important;
+  border-color: #23304e !important;
+  color: #e2e8f0 !important;
+}
+
+.studio-dark main .bg-slate-50,
+.studio-dark main .bg-slate-50\/50,
+.studio-dark main .bg-slate-50\/60,
+.studio-dark main .bg-slate-50\/70,
+.studio-dark main .bg-slate-100 {
+  background-color: #0d1426 !important;
+  border-color: #202c48 !important;
+}
+
+.studio-dark main .border-slate-200,
+.studio-dark main .border-slate-200\/70,
+.studio-dark main .border-slate-200\/80,
+.studio-dark main .border-slate-200\/90,
+.studio-dark main .border-slate-300,
+.studio-dark main .divide-slate-100 > * + *,
+.studio-dark main .divide-slate-200 > * + * {
+  border-color: #23304e !important;
+}
+
+.studio-dark main .text-slate-900,
+.studio-dark main .text-slate-800 {
+  color: #f1f5f9 !important;
+}
+
+.studio-dark main .text-slate-700,
+.studio-dark main .text-slate-600 {
+  color: #cbd5e1 !important;
+}
+
+.studio-dark main .text-slate-500,
+.studio-dark main .text-slate-400 {
+  color: #94a3b8 !important;
+}
+
+.studio-dark main input:not([type="checkbox"]):not([type="range"]):not([type="color"]),
+.studio-dark main select,
+.studio-dark main textarea {
+  background-color: #0a1020 !important;
+  border-color: #2b3a5c !important;
+  color: #f1f5f9 !important;
+}
+
+.studio-dark main input::placeholder,
+.studio-dark main textarea::placeholder {
+  color: #64748b !important;
+}
+
+.studio-dark main table thead {
+  background-color: #0d1426 !important;
+  color: #cbd5e1 !important;
+}

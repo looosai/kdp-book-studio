@@ -1,0 +1,821 @@
+import JSZip from "jszip";
+import {
+  getContrastTextColor,
+  normalizeProject,
+  type BookAsset,
+  type BookProjectV2,
+  type BorderFrameStyle,
+  type LineArtCleanupSettings,
+  type MarginScanResult,
+} from "./studio-types";
+
+export function naturalCompare(a: string, b: string): number {
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+}
+
+export function quickHash(input: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i += 23) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16);
+}
+
+function loadHtmlImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("Image decode failed"));
+    img.src = src;
+  });
+}
+
+/**
+ * Computes a 64-bit perceptual difference hash (dHash) and scans outer margins
+ * for dark pixels (safe-margin intrusion) or white borders (full-bleed gaps).
+ */
+export async function analyzeImageDataUrl(dataUrl: string): Promise<{
+  widthPx: number;
+  heightPx: number;
+  dHash: string;
+  marginScan: MarginScanResult;
+}> {
+  const img = await loadHtmlImage(dataUrl);
+  const widthPx = img.naturalWidth || 0;
+  const heightPx = img.naturalHeight || 0;
+
+  if (typeof document === "undefined" || widthPx === 0 || heightPx === 0) {
+    return {
+      widthPx,
+      heightPx,
+      dHash: "",
+      marginScan: {
+        hasSafeMarginIntrusion: false,
+        topDarkRatio: 0,
+        bottomDarkRatio: 0,
+        leftDarkRatio: 0,
+        rightDarkRatio: 0,
+        hasWhiteBleedEdge: false,
+      },
+    };
+  }
+
+  // 1. 9x8 dHash
+  const hashCanvas = document.createElement("canvas");
+  hashCanvas.width = 9;
+  hashCanvas.height = 8;
+  const hctx = hashCanvas.getContext("2d");
+  let dHash = "";
+  if (hctx) {
+    hctx.fillStyle = "#ffffff";
+    hctx.fillRect(0, 0, 9, 8);
+    hctx.drawImage(img, 0, 0, 9, 8);
+    const data = hctx.getImageData(0, 0, 9, 8).data;
+    const lum = (x: number, y: number) => {
+      const idx = (y * 9 + x) * 4;
+      return data[idx] * 0.299 + data[idx + 1] * 0.587 + data[idx + 2] * 0.114;
+    };
+    let bits = "";
+    for (let y = 0; y < 8; y += 1) {
+      for (let x = 0; x < 8; x += 1) {
+        bits += lum(x, y) < lum(x + 1, y) ? "1" : "0";
+      }
+    }
+    for (let i = 0; i < 64; i += 4) {
+      dHash += Number.parseInt(bits.slice(i, i + 4), 2).toString(16);
+    }
+  }
+
+  // 2. Margin scan on downsampled 160px canvas
+  const scanW = 160;
+  const scanH = Math.max(40, Math.round((heightPx / widthPx) * scanW));
+  const scanCanvas = document.createElement("canvas");
+  scanCanvas.width = scanW;
+  scanCanvas.height = scanH;
+  const sctx = scanCanvas.getContext("2d");
+  let topDark = 0;
+  let bottomDark = 0;
+  let leftDark = 0;
+  let rightDark = 0;
+  let topTotal = 0;
+  let bottomTotal = 0;
+  let leftTotal = 0;
+  let rightTotal = 0;
+
+  if (sctx) {
+    sctx.fillStyle = "#ffffff";
+    sctx.fillRect(0, 0, scanW, scanH);
+    sctx.drawImage(img, 0, 0, scanW, scanH);
+    const d = sctx.getImageData(0, 0, scanW, scanH).data;
+    const stripX = Math.max(2, Math.round(scanW * 0.04));
+    const stripY = Math.max(2, Math.round(scanH * 0.04));
+    const isDark = (x: number, y: number) => {
+      const idx = (y * scanW + x) * 4;
+      const lum = d[idx] * 0.299 + d[idx + 1] * 0.587 + d[idx + 2] * 0.114;
+      return lum < 160;
+    };
+
+    for (let y = 0; y < scanH; y += 1) {
+      for (let x = 0; x < scanW; x += 1) {
+        if (y < stripY) {
+          topTotal += 1;
+          if (isDark(x, y)) topDark += 1;
+        }
+        if (y >= scanH - stripY) {
+          bottomTotal += 1;
+          if (isDark(x, y)) bottomDark += 1;
+        }
+        if (x < stripX) {
+          leftTotal += 1;
+          if (isDark(x, y)) leftDark += 1;
+        }
+        if (x >= scanW - stripX) {
+          rightTotal += 1;
+          if (isDark(x, y)) rightDark += 1;
+        }
+      }
+    }
+  }
+
+  const topDarkRatio = topTotal ? topDark / topTotal : 0;
+  const bottomDarkRatio = bottomTotal ? bottomDark / bottomTotal : 0;
+  const leftDarkRatio = leftTotal ? leftDark / leftTotal : 0;
+  const rightDarkRatio = rightTotal ? rightDark / rightTotal : 0;
+  const maxDark = Math.max(topDarkRatio, bottomDarkRatio, leftDarkRatio, rightDarkRatio);
+  const minDark = Math.min(topDarkRatio, bottomDarkRatio, leftDarkRatio, rightDarkRatio);
+
+  return {
+    widthPx,
+    heightPx,
+    dHash,
+    marginScan: {
+      hasSafeMarginIntrusion: maxDark > 0.08,
+      topDarkRatio,
+      bottomDarkRatio,
+      leftDarkRatio,
+      rightDarkRatio,
+      hasWhiteBleedEdge: minDark < 0.005,
+    },
+  };
+}
+
+export async function dataUrlToBookAsset(
+  dataUrl: string,
+  name: string,
+  mimeType: "image/png" | "image/jpeg"
+): Promise<BookAsset> {
+  const analysis = await analyzeImageDataUrl(dataUrl).catch(() => ({
+    widthPx: 0,
+    heightPx: 0,
+    dHash: "",
+    marginScan: undefined,
+  }));
+  return {
+    id: `${name}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    name,
+    dataUrl,
+    mimeType,
+    widthPx: analysis.widthPx,
+    heightPx: analysis.heightPx,
+    hash: `${analysis.widthPx}x${analysis.heightPx}:${quickHash(dataUrl)}`,
+    dHash: analysis.dHash,
+    marginScan: analysis.marginScan,
+    approved: true,
+    promptNote: "",
+    aiDisclosed: true,
+  };
+}
+
+export async function fileToBookAsset(file: File): Promise<BookAsset | null> {
+  const lower = file.name.toLowerCase();
+  const mimeType: "image/png" | "image/jpeg" | null =
+    file.type === "image/png" || lower.endsWith(".png")
+      ? "image/png"
+      : file.type === "image/jpeg" ||
+          lower.endsWith(".jpg") ||
+          lower.endsWith(".jpeg")
+        ? "image/jpeg"
+        : null;
+  if (!mimeType) return null;
+
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("Read failed"));
+    reader.readAsDataURL(file);
+  });
+
+  return dataUrlToBookAsset(dataUrl, file.name, mimeType);
+}
+
+/**
+ * Unpacks PNG/JPG files from a dropped ZIP archive, sorted naturally (page-2 before page-10).
+ */
+export async function importAssetsFromZip(file: File): Promise<BookAsset[]> {
+  const zip = await JSZip.loadAsync(file);
+  const entries = Object.values(zip.files)
+    .filter((entry) => {
+      if (entry.dir) return false;
+      const lower = entry.name.toLowerCase();
+      if (lower.includes("__macosx/")) return false;
+      return (
+        lower.endsWith(".png") ||
+        lower.endsWith(".jpg") ||
+        lower.endsWith(".jpeg")
+      );
+    })
+    .sort((a, b) => naturalCompare(a.name, b.name));
+
+  const results: BookAsset[] = [];
+  for (const entry of entries) {
+    const baseName = entry.name.split("/").pop() || entry.name;
+    const isPng = baseName.toLowerCase().endsWith(".png");
+    const mimeType: "image/png" | "image/jpeg" = isPng
+      ? "image/png"
+      : "image/jpeg";
+    const base64 = await entry.async("base64");
+    const dataUrl = `data:${mimeType};base64,${base64}`;
+    results.push(await dataUrlToBookAsset(dataUrl, baseName, mimeType));
+  }
+  return results;
+}
+
+/**
+ * Applies coloring-page line-art cleanup (grayscale, white/black point snap, contrast)
+ * and optional decorative border frame, returning a clean PNG data URL.
+ */
+export async function processLineArtDataUrl(
+  dataUrl: string,
+  settings: LineArtCleanupSettings
+): Promise<string> {
+  if (!settings.enabled && settings.borderStyle === "none") {
+    return dataUrl;
+  }
+  const img = await loadHtmlImage(dataUrl);
+  const w = img.naturalWidth || 1000;
+  const h = img.naturalHeight || 1300;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return dataUrl;
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+
+  if (settings.enabled) {
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const d = imgData.data;
+    const whitePt = Math.max(120, Math.min(255, settings.whitePoint));
+    const blackPt = Math.max(0, Math.min(whitePt - 10, settings.blackPoint));
+    const contrast = Math.max(0.5, Math.min(2.5, settings.contrast));
+    const range = Math.max(1, whitePt - blackPt);
+
+    for (let i = 0; i < d.length; i += 4) {
+      let r = d[i];
+      let g = d[i + 1];
+      let b = d[i + 2];
+      if (settings.grayscale) {
+        const gray = r * 0.299 + g * 0.587 + b * 0.114;
+        // Stretch between blackPoint and whitePoint
+        let v = ((gray - blackPt) / range) * 255;
+        // Apply contrast around midpoint 128
+        v = (v - 128) * contrast + 128;
+        v = Math.max(0, Math.min(255, v));
+        // Clean near-white speckles to pure white for crisp printing
+        if (v > 235) v = 255;
+        if (v < 28) v = 0;
+        r = v;
+        g = v;
+        b = v;
+      } else {
+        r = Math.max(0, Math.min(255, (r - 128) * contrast + 128));
+        g = Math.max(0, Math.min(255, (g - 128) * contrast + 128));
+        b = Math.max(0, Math.min(255, (b - 128) * contrast + 128));
+      }
+      d[i] = r;
+      d[i + 1] = g;
+      d[i + 2] = b;
+    }
+    ctx.putImageData(imgData, 0, 0);
+  }
+
+  drawBorderFrame(ctx, w, h, settings.borderStyle);
+  return canvas.toDataURL("image/png");
+}
+
+function drawBorderFrame(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  style: BorderFrameStyle
+) {
+  if (style === "none") return;
+  const pad = Math.round(Math.min(w, h) * 0.025);
+  const stroke = Math.max(2, Math.round(Math.min(w, h) * 0.004));
+  ctx.save();
+  ctx.strokeStyle = "#000000";
+  if (style === "thin") {
+    ctx.lineWidth = stroke;
+    ctx.strokeRect(pad, pad, w - pad * 2, h - pad * 2);
+  } else if (style === "bold") {
+    ctx.lineWidth = stroke * 2.6;
+    ctx.strokeRect(pad, pad, w - pad * 2, h - pad * 2);
+  } else if (style === "double") {
+    ctx.lineWidth = stroke * 1.4;
+    ctx.strokeRect(pad, pad, w - pad * 2, h - pad * 2);
+    const inner = pad + stroke * 3;
+    ctx.lineWidth = stroke;
+    ctx.strokeRect(inner, inner, w - inner * 2, h - inner * 2);
+  } else if (style === "rounded") {
+    const r = Math.round(Math.min(w, h) * 0.04);
+    ctx.lineWidth = stroke * 1.8;
+    ctx.beginPath();
+    ctx.moveTo(pad + r, pad);
+    ctx.lineTo(w - pad - r, pad);
+    ctx.quadraticCurveTo(w - pad, pad, w - pad, pad + r);
+    ctx.lineTo(w - pad, h - pad - r);
+    ctx.quadraticCurveTo(w - pad, h - pad, w - pad - r, h - pad);
+    ctx.lineTo(pad + r, h - pad);
+    ctx.quadraticCurveTo(pad, h - pad, pad, h - pad - r);
+    ctx.lineTo(pad, pad + r);
+    ctx.quadraticCurveTo(pad, pad, pad + r, pad);
+    ctx.closePath();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/**
+ * Extracts a rich dominant color from a cover image's inner edge to auto-match the spine.
+ */
+export async function extractDominantColorHex(dataUrl: string): Promise<string> {
+  try {
+    const img = await loadHtmlImage(dataUrl);
+    const canvas = document.createElement("canvas");
+    canvas.width = 24;
+    canvas.height = 32;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return "#0f172a";
+    ctx.drawImage(img, 0, 0, 24, 32);
+    const d = ctx.getImageData(0, 0, 6, 32).data;
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    let count = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] < 128) continue;
+      r += d[i];
+      g += d[i + 1];
+      b += d[i + 2];
+      count += 1;
+    }
+    if (count === 0) return "#0f172a";
+    const hex = (n: number) =>
+      Math.max(0, Math.min(255, Math.round(n / count)))
+        .toString(16)
+        .padStart(2, "0");
+    return `#${hex(r)}${hex(g)}${hex(b)}`;
+  } catch {
+    return "#0f172a";
+  }
+}
+
+/**
+ * Renders a crisp promo 3D paperback mockup PNG suitable for Amazon A+ Content or social media.
+ */
+export async function export3DMockupPngBlob(
+  project: BookProjectV2
+): Promise<Blob> {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1600;
+  canvas.height = 1200;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas context unavailable.");
+
+  // Studio backdrop gradient
+  const bg = ctx.createLinearGradient(0, 0, 1600, 1200);
+  bg.addColorStop(0, "#eef2ff");
+  bg.addColorStop(0.5, "#f8fafc");
+  bg.addColorStop(1, "#e0e7ff");
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 1600, 1200);
+
+  // Soft floor shadow
+  ctx.save();
+  ctx.fillStyle = "rgba(15, 23, 42, 0.22)";
+  ctx.filter = "blur(28px)";
+  ctx.beginPath();
+  ctx.ellipse(810, 1020, 390, 52, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  const aspect = Math.max(0.55, Math.min(1.1, project.trimWidthIn / project.trimHeightIn));
+  const bookH = 780;
+  const frontW = Math.round(bookH * aspect);
+  const spineW = Math.max(36, Math.min(95, Math.round(project.pages.length * 1.4)));
+  const startX = Math.round((1600 - (spineW + frontW)) / 2);
+  const startY = 180;
+  const skewY = 0.08;
+
+  // Spine face
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(startX, startY + 26);
+  ctx.lineTo(startX + spineW, startY);
+  ctx.lineTo(startX + spineW, startY + bookH);
+  ctx.lineTo(startX, startY + bookH - 22);
+  ctx.closePath();
+  ctx.fillStyle = project.spineColorHex || "#0f172a";
+  ctx.fill();
+  ctx.fillStyle = "rgba(0,0,0,0.2)";
+  ctx.fill();
+  ctx.restore();
+
+  // Spine text with WCAG auto-contrast
+  if (project.spineText.trim()) {
+    ctx.save();
+    ctx.translate(startX + spineW / 2, startY + bookH / 2);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillStyle = getContrastTextColor(project.spineColorHex || "#0f172a");
+    ctx.font = `bold ${Math.max(14, Math.min(26, spineW * 0.45))}px sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(project.spineText.slice(0, 48), 0, 0);
+    ctx.restore();
+  }
+
+  // Front cover face with slight perspective shear
+  ctx.save();
+  ctx.transform(1, skewY * 0.15, 0, 1, startX + spineW, startY);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, frontW, bookH);
+
+  if (project.frontCover) {
+    try {
+      const img = await loadHtmlImage(project.frontCover.dataUrl);
+      const scale = Math.max(frontW / img.naturalWidth, bookH / img.naturalHeight);
+      const drawW = img.naturalWidth * scale;
+      const drawH = img.naturalHeight * scale;
+      ctx.beginPath();
+      ctx.rect(0, 0, frontW, bookH);
+      ctx.clip();
+      ctx.drawImage(img, (frontW - drawW) / 2, (bookH - drawH) / 2, drawW, drawH);
+    } catch {
+      ctx.fillStyle = "#e2e8f0";
+      ctx.fillRect(0, 0, frontW, bookH);
+    }
+  } else {
+    const coverGrad = ctx.createLinearGradient(0, 0, frontW, bookH);
+    coverGrad.addColorStop(0, "#4f46e5");
+    coverGrad.addColorStop(1, "#7c3aed");
+    ctx.fillStyle = coverGrad;
+    ctx.fillRect(0, 0, frontW, bookH);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 40px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(project.title.slice(0, 28), frontW / 2, bookH / 2);
+  }
+
+  // Gloss & spine crease highlight
+  const sheen = ctx.createLinearGradient(0, 0, 60, 0);
+  sheen.addColorStop(0, "rgba(0,0,0,0.22)");
+  sheen.addColorStop(0.2, "rgba(255,255,255,0.24)");
+  sheen.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = sheen;
+  ctx.fillRect(0, 0, 60, bookH);
+
+  ctx.strokeStyle = "rgba(15,23,42,0.12)";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(0, 0, frontW, bookH);
+  ctx.restore();
+
+  // Caption footer
+  ctx.fillStyle = "#334155";
+  ctx.font = "600 24px sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText(
+    `${project.title}  •  ${project.trimWidthIn}" × ${project.trimHeightIn}" Paperback`,
+    800,
+    1110
+  );
+
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error("Failed to encode 3D mockup PNG."));
+    }, "image/png");
+  });
+}
+
+/**
+ * Rotates an illustration clockwise by 90, 180, or 270 degrees and re-runs
+ * resolution, dHash, and margin scanning so QA stays accurate.
+ */
+export async function rotateBookAsset(
+  asset: BookAsset,
+  deg: 90 | 180 | 270 = 90
+): Promise<BookAsset> {
+  const img = await loadHtmlImage(asset.dataUrl);
+  const swap = deg === 90 || deg === 270;
+  const w = swap ? img.naturalHeight : img.naturalWidth;
+  const h = swap ? img.naturalWidth : img.naturalHeight;
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, w);
+  canvas.height = Math.max(1, h);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return asset;
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.rotate((deg * Math.PI) / 180);
+  ctx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
+
+  const rotatedUrl = canvas.toDataURL("image/png");
+  const analysis = await analyzeImageDataUrl(rotatedUrl).catch(() => ({
+    widthPx: canvas.width,
+    heightPx: canvas.height,
+    dHash: asset.dHash || "",
+    marginScan: asset.marginScan,
+  }));
+
+  return {
+    ...asset,
+    dataUrl: rotatedUrl,
+    mimeType: "image/png",
+    widthPx: analysis.widthPx,
+    heightPx: analysis.heightPx,
+    hash: `${analysis.widthPx}x${analysis.heightPx}:${quickHash(rotatedUrl)}`,
+    dHash: analysis.dHash,
+    marginScan: analysis.marginScan,
+  };
+}
+
+function drawCanvasTextWrap(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  maxWidth: number,
+  lineHeight: number,
+  maxLines = 3
+): number {
+  const words = text.split(/\s+/).filter(Boolean);
+  let line = "";
+  let curY = y;
+  let count = 0;
+  for (let i = 0; i < words.length; i += 1) {
+    const test = line ? `${line} ${words[i]}` : words[i];
+    if (ctx.measureText(test).width > maxWidth && line) {
+      ctx.fillText(line, x, curY);
+      curY += lineHeight;
+      line = words[i];
+      count += 1;
+      if (count >= maxLines - 1) break;
+    } else {
+      line = test;
+    }
+  }
+  if (line) {
+    ctx.fillText(line, x, curY);
+    curY += lineHeight;
+  }
+  return curY;
+}
+
+/**
+ * Exports a 970×600 Amazon A+ Content Hero Banner PNG featuring the cover, title & highlights.
+ */
+export async function exportAPlusHeroPngBlob(
+  project: BookProjectV2
+): Promise<Blob> {
+  const canvas = document.createElement("canvas");
+  canvas.width = 970;
+  canvas.height = 600;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas context unavailable.");
+
+  const grad = ctx.createLinearGradient(0, 0, 970, 600);
+  grad.addColorStop(0, "#0f172a");
+  grad.addColorStop(0.55, "#312e81");
+  grad.addColorStop(1, "#4f46e5");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 970, 600);
+
+  // Subtle decorative glow
+  const glow = ctx.createRadialGradient(250, 300, 40, 250, 300, 340);
+  glow.addColorStop(0, "rgba(129, 140, 248, 0.35)");
+  glow.addColorStop(1, "rgba(129, 140, 248, 0)");
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, 970, 600);
+
+  // Cover card on left
+  const bookH = 440;
+  const aspect = Math.max(0.62, Math.min(1.05, project.trimWidthIn / project.trimHeightIn));
+  const bookW = Math.round(bookH * aspect);
+  const bx = 76;
+  const by = Math.round((600 - bookH) / 2);
+
+  ctx.save();
+  ctx.shadowColor = "rgba(0,0,0,0.45)";
+  ctx.shadowBlur = 32;
+  ctx.shadowOffsetX = 12;
+  ctx.shadowOffsetY = 18;
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(bx, by, bookW, bookH);
+  ctx.restore();
+
+  if (project.frontCover) {
+    try {
+      const img = await loadHtmlImage(project.frontCover.dataUrl);
+      const scale = Math.max(bookW / img.naturalWidth, bookH / img.naturalHeight);
+      const dw = img.naturalWidth * scale;
+      const dh = img.naturalHeight * scale;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(bx, by, bookW, bookH);
+      ctx.clip();
+      ctx.drawImage(img, bx + (bookW - dw) / 2, by + (bookH - dh) / 2, dw, dh);
+      ctx.restore();
+    } catch {
+      // Leave clean white card
+    }
+  } else {
+    ctx.fillStyle = "#6366f1";
+    ctx.fillRect(bx, by, bookW, bookH);
+  }
+
+  // Right-side copy
+  const tx = bx + bookW + 58;
+  const maxW = 920 - tx;
+
+  ctx.fillStyle = "#fbbf24";
+  ctx.font = "bold 14px sans-serif";
+  ctx.fillText(
+    `${project.ageRange || "ALL AGES"}  •  ${project.trimWidthIn}" × ${project.trimHeightIn}"`.toUpperCase(),
+    tx,
+    130
+  );
+
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "bold 36px sans-serif";
+  let nextY = drawCanvasTextWrap(ctx, project.title, tx, 182, maxW, 44, 3);
+
+  if (project.subtitle) {
+    ctx.fillStyle = "rgba(226, 232, 240, 0.9)";
+    ctx.font = "18px sans-serif";
+    nextY = drawCanvasTextWrap(ctx, project.subtitle, tx, nextY + 12, maxW, 26, 2);
+  }
+
+  const bullets = [
+    `${project.pages.filter((p) => p.approved).length} hand-curated pages ready for crayons & markers`,
+    project.includeBlankBacks
+      ? "Single-sided printing prevents marker bleed-through"
+      : "Crisp high-contrast black line illustrations",
+    `Large ${project.trimWidthIn}" × ${project.trimHeightIn}" trim size built for comfort`,
+  ];
+  let bulletY = Math.max(nextY + 34, 340);
+  ctx.font = "600 16px sans-serif";
+  for (const b of bullets) {
+    ctx.fillStyle = "#34d399";
+    ctx.fillText("✓", tx, bulletY);
+    ctx.fillStyle = "#f8fafc";
+    drawCanvasTextWrap(ctx, b, tx + 24, bulletY, maxW - 24, 22, 2);
+    bulletY += 46;
+  }
+
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error("Failed to encode A+ Hero banner."));
+    }, "image/png");
+  });
+}
+
+/**
+ * Exports a 970×600 Amazon A+ Content "Look Inside" showcase with up to 4 approved pages.
+ */
+export async function exportAPlusLookInsidePngBlob(
+  project: BookProjectV2
+): Promise<Blob> {
+  const canvas = document.createElement("canvas");
+  canvas.width = 970;
+  canvas.height = 600;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas context unavailable.");
+
+  ctx.fillStyle = "#f8fafc";
+  ctx.fillRect(0, 0, 970, 600);
+
+  // Subtle top accent band
+  const band = ctx.createLinearGradient(0, 0, 970, 0);
+  band.addColorStop(0, "#4f46e5");
+  band.addColorStop(1, "#9333ea");
+  ctx.fillStyle = band;
+  ctx.fillRect(0, 0, 970, 10);
+
+  ctx.fillStyle = "#0f172a";
+  ctx.font = "bold 30px sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText("Look Inside This Book", 485, 68);
+
+  ctx.fillStyle = "#475569";
+  ctx.font = "16px sans-serif";
+  ctx.fillText(
+    "Clean, bold black-and-white artwork — previewed before printing",
+    485,
+    98
+  );
+
+  const sample = project.pages.filter((p) => p.approved).slice(0, 4);
+  const gap = 24;
+  const cardW = 198;
+  const cardH = Math.round(cardW * (project.trimHeightIn / project.trimWidthIn));
+  const clampedH = Math.min(340, cardH);
+  const totalW = sample.length > 0 ? sample.length * cardW + (sample.length - 1) * gap : 0;
+  const startX = Math.round((970 - Math.max(cardW, totalW)) / 2);
+  const startY = Math.round(145 + (380 - clampedH) / 2);
+
+  if (sample.length === 0) {
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "600 18px sans-serif";
+    ctx.fillText("Approve illustrations to populate the Look Inside preview.", 485, 320);
+  } else {
+    for (let i = 0; i < sample.length; i += 1) {
+      const x = startX + i * (cardW + gap);
+      const y = startY + (i % 2 === 0 ? 0 : 12);
+      ctx.save();
+      ctx.shadowColor = "rgba(15, 23, 42, 0.16)";
+      ctx.shadowBlur = 22;
+      ctx.shadowOffsetY = 10;
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(x, y, cardW, clampedH);
+      ctx.restore();
+
+      ctx.strokeStyle = "#cbd5e1";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(x, y, cardW, clampedH);
+
+      try {
+        const img = await loadHtmlImage(sample[i].dataUrl);
+        const pad = 12;
+        const scale = Math.min(
+          (cardW - pad * 2) / img.naturalWidth,
+          (clampedH - pad * 2) / img.naturalHeight
+        );
+        const dw = img.naturalWidth * scale;
+        const dh = img.naturalHeight * scale;
+        ctx.drawImage(img, x + (cardW - dw) / 2, y + (clampedH - dh) / 2, dw, dh);
+      } catch {
+        // Ignore broken image gracefully
+      }
+    }
+  }
+
+  ctx.fillStyle = "#64748b";
+  ctx.font = "600 14px sans-serif";
+  ctx.fillText(
+    `${project.title}  •  ${project.trimWidthIn}" × ${project.trimHeightIn}"  •  ${project.author}`,
+    485,
+    562
+  );
+
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error("Failed to encode Look Inside banner."));
+    }, "image/png");
+  });
+}
+
+/**
+ * Serializes a full project (including images) to a portable JSON bundle.
+ */
+export function buildProjectBundleBlob(project: BookProjectV2): Blob {
+  const payload = {
+    format: "kdp-book-studio-bundle",
+    version: 5,
+    exportedAt: new Date().toISOString(),
+    project,
+  };
+  return new Blob([JSON.stringify(payload)], { type: "application/json" });
+}
+
+export async function parseProjectBundleFile(
+  file: File
+): Promise<BookProjectV2> {
+  const text = await file.text();
+  const parsed = JSON.parse(text) as { project?: Partial<BookProjectV2> } & Partial<BookProjectV2>;
+  const raw = parsed.project && typeof parsed.project === "object" ? parsed.project : parsed;
+  if (!raw || typeof raw !== "object") {
+    throw new Error("Invalid project bundle JSON file.");
+  }
+  return normalizeProject({
+    ...raw,
+    id: `proj-imp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    updatedAt: new Date().toISOString(),
+  });
+}
