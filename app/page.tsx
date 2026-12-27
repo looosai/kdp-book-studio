@@ -3212,6 +3212,7 @@ export default function KdpBookStudioPage() {
             project={activeProject}
             onApplyUpdate={updateProject}
             onToast={(text) => setBanner({ tone: "ok", text })}
+            onJumpToListing={() => setSection("listing-seo")}
             onClose={() => setShowAiModal(false)}
           />
         )}

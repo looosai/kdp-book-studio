@@ -18,6 +18,7 @@ interface AiStudioModalProps {
   project: BookProjectV2;
   onApplyUpdate: (updater: (prev: BookProjectV2) => BookProjectV2) => void;
   onToast: (text: string) => void;
+  onJumpToListing?: () => void;
   onClose: () => void;
 }
 
@@ -25,6 +26,7 @@ export function AiStudioModal({
   project,
   onApplyUpdate,
   onToast,
+  onJumpToListing,
   onClose,
 }: AiStudioModalProps) {
   const [apiKey, setApiKey] = useState(() => loadLocalAiKey());
@@ -98,8 +100,20 @@ export function AiStudioModal({
 
         <div className="flex-1 overflow-y-auto p-6 space-y-5 text-xs">
           {modalNotice && (
-            <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-medium text-indigo-900">
-              {modalNotice}
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-medium text-indigo-900 flex flex-wrap items-center justify-between gap-2">
+              <span>{modalNotice}</span>
+              {onJumpToListing && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onJumpToListing();
+                    onClose();
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-semibold hover:bg-indigo-700"
+                >
+                  View in Listing &amp; Royalty →
+                </button>
+              )}
             </div>
           )}
           <label className="block space-y-1.5">

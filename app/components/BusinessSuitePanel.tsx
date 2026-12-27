@@ -449,6 +449,40 @@ export function BusinessSuitePanel({
               Title+Subtitle: {combinedTitleLen}/200
             </span>
             <span className="text-slate-500">{kwAudit.totalFilled}/7 slots</span>
+            {kwAudit.repeatedWords.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const banned = new Set(
+                    project.title
+                      .toLowerCase()
+                      .replace(/[^a-z0-9\s]/g, " ")
+                      .split(/\s+/)
+                      .filter((w) => w.length > 2)
+                  );
+                  const used = new Set<string>();
+                  const cleaned = project.listing.keywords.map((slot) => {
+                    const words = slot
+                      .split(/\s+/)
+                      .filter((w) => {
+                        const norm = w.toLowerCase().replace(/[^a-z0-9]/g, "");
+                        if (norm.length <= 2) return true;
+                        if (banned.has(norm) || used.has(norm)) return false;
+                        used.add(norm);
+                        return true;
+                      });
+                    return words.join(" ").trim();
+                  });
+                  onUpdate((p) => ({
+                    ...p,
+                    listing: { ...p.listing, keywords: cleaned },
+                  }));
+                }}
+                className="px-2.5 py-1 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 font-semibold"
+              >
+                Auto-Clean Repeats
+              </button>
+            )}
             <button
               type="button"
               onClick={() =>

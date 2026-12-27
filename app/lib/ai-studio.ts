@@ -105,7 +105,22 @@ export async function generateKeywordsWithAi(
   apiKey: string
 ): Promise<{ keywords: string[]; usedFallback: boolean }> {
   try {
-    const prompt = `Generate EXACTLY 7 Amazon KDP backend keyword phrases (each under 50 characters, no commas inside, avoid repeating words from the title "${project.title}"). Output ONLY 7 plain lines, nothing else.
+    const bannedWords = Array.from(
+      new Set(
+        `${project.title} ${project.subtitle}`
+          .toLowerCase()
+          .replace(/[^a-z0-9\s]/g, " ")
+          .split(/\s+/)
+          .filter((w) => w.length > 2)
+      )
+    );
+    const prompt = `Generate EXACTLY 7 Amazon KDP backend keyword boxes for the book below.
+STRICT RULES:
+- Each line MUST be 38–49 characters long (maximize search space without exceeding 50 chars).
+- NO commas, NO quotes, NO punctuation.
+- DO NOT repeat ANY word across the 7 lines.
+- DO NOT use ANY of these words (already in title/subtitle): ${bannedWords.join(", ")}
+- Output ONLY 7 plain lines, nothing else.
 Book theme: ${project.theme}
 Age range: ${project.ageRange}
 Trim size: ${project.trimWidthIn}x${project.trimHeightIn}
@@ -113,7 +128,7 @@ Language: ${project.language}`;
     const text = await callGeminiText(apiKey, prompt);
     const lines = text
       .split(/\r?\n/)
-      .map((l) => l.replace(/^\s*[-*\d.)]+\s*/, "").trim().slice(0, 50))
+      .map((l) => l.replace(/^\s*[-*\d.)]+\s*/, "").replace(/[,."']/g, "").trim().slice(0, 50))
       .filter(Boolean)
       .slice(0, 7);
     if (lines.length === 7) return { keywords: lines, usedFallback: false };
