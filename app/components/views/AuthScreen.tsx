@@ -146,12 +146,13 @@ export function AuthScreen({
             <div className="relative">
               <Mail className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
               <input
+                dir="ltr"
                 type="email"
                 required
                 value={authEmail}
                 onChange={(e) => setAuthEmail(e.target.value)}
                 placeholder="author@example.com"
-                className="w-full border border-slate-300 rounded-xl pl-9 pr-3 py-2 text-sm"
+                className="w-full border border-slate-300 rounded-xl pl-9 pr-3 py-2 text-sm text-left"
               />
             </div>
           </label>
@@ -176,13 +177,14 @@ export function AuthScreen({
               <div className="relative">
                 <Lock className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
                 <input
+                  dir="ltr"
                   type="password"
                   required
                   minLength={6}
                   value={authPassword}
                   onChange={(e) => setAuthPassword(e.target.value)}
                   placeholder="••••••"
-                  className="w-full border border-slate-300 rounded-xl pl-9 pr-3 py-2 text-sm"
+                  className="w-full border border-slate-300 rounded-xl pl-9 pr-3 py-2 text-sm text-left"
                 />
               </div>
             </label>

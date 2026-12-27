@@ -39,7 +39,8 @@ export function CommandPalette({ actions, onClose }: CommandPaletteProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-start justify-center pt-[12vh] p-4"
+      dir="ltr"
+      className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-start justify-center pt-[12vh] p-4 text-left"
       onClick={onClose}
     >
       <div

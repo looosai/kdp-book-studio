@@ -272,7 +272,9 @@ export default function KdpBookStudioPage() {
     setLocale(next);
     saveLocale(next);
     if (typeof document !== "undefined") {
-      document.documentElement.dir = getLocaleDir(next);
+      // Keep document LTR so English-only previews/modals/code never flip punctuation;
+      // translated shell sections apply dir="rtl" explicitly!
+      document.documentElement.dir = "ltr";
       document.documentElement.lang = next;
     }
   }
@@ -322,7 +324,7 @@ export default function KdpBookStudioPage() {
       setPresets(loadBrandPresets());
       const saved = loadSavedLocale();
       setLocale(saved);
-      document.documentElement.dir = getLocaleDir(saved);
+      document.documentElement.dir = "ltr";
       document.documentElement.lang = saved;
     });
 
@@ -2000,7 +2002,7 @@ export default function KdpBookStudioPage() {
         )}
 
         {section === "illustrations" && (
-          <section className="bg-white border border-slate-200/80 rounded-2xl p-6 space-y-5 shadow-2xs">
+          <section dir="ltr" className="bg-white border border-slate-200/80 rounded-2xl p-6 space-y-5 shadow-2xs text-left">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-lg font-semibold flex items-center gap-2">
@@ -2262,7 +2264,7 @@ export default function KdpBookStudioPage() {
         )}
 
         {section === "interior-pdf" && (
-          <section className="bg-white border border-slate-200/80 rounded-2xl p-6 space-y-6 shadow-2xs">
+          <section dir="ltr" className="bg-white border border-slate-200/80 rounded-2xl p-6 space-y-6 shadow-2xs text-left">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 className="text-lg font-semibold flex items-center gap-2">
                 <FileText className="h-5 w-5 text-indigo-600" />
@@ -2582,7 +2584,7 @@ export default function KdpBookStudioPage() {
         )}
 
         {section === "cover-designer" && (
-          <section className="bg-white border border-slate-200/80 rounded-2xl p-6 space-y-5 shadow-2xs">
+          <section dir="ltr" className="bg-white border border-slate-200/80 rounded-2xl p-6 space-y-5 shadow-2xs text-left">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-lg font-semibold flex items-center gap-2">
                 <BookOpen className="h-5 w-5 text-indigo-600" />
@@ -3115,7 +3117,7 @@ export default function KdpBookStudioPage() {
         )}
 
         {section === "quality-check" && (
-          <div className="space-y-4">
+          <div dir="ltr" className="space-y-4 text-left">
             <ReadinessScoreCard
               project={activeProject}
               onAutoFixAll={() => void handleAutoFixAll()}
@@ -3161,20 +3163,22 @@ export default function KdpBookStudioPage() {
         )}
 
         {section === "listing-seo" && (
-          <BusinessSuitePanel
-            project={activeProject}
-            onUpdate={updateProject}
-            onOpenAmazonPreview={() => setShowAmazonModal(true)}
-            onOpenAiStudio={() => setShowAiModal(true)}
-            onDownloadPacket={(filename) => {
-              recordExport(activeProject.id, filename, "KDP Upload Sheet", 1);
-              setBanner({ tone: "ok", text: `Downloaded ${filename}.` });
-            }}
-          />
+          <div dir="ltr" className="text-left">
+            <BusinessSuitePanel
+              project={activeProject}
+              onUpdate={updateProject}
+              onOpenAmazonPreview={() => setShowAmazonModal(true)}
+              onOpenAiStudio={() => setShowAiModal(true)}
+              onDownloadPacket={(filename) => {
+                recordExport(activeProject.id, filename, "KDP Upload Sheet", 1);
+                setBanner({ tone: "ok", text: `Downloaded ${filename}.` });
+              }}
+            />
+          </div>
         )}
 
         {section === "downloads" && (
-          <section className="bg-white border border-slate-200/80 rounded-2xl p-6 space-y-4 shadow-2xs">
+          <section dir="ltr" className="bg-white border border-slate-200/80 rounded-2xl p-6 space-y-4 shadow-2xs text-left">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-lg font-semibold flex items-center gap-2">

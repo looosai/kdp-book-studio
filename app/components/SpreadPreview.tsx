@@ -201,7 +201,7 @@ export function SpreadPreview({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex flex-col items-center justify-between p-4 sm:p-6">
+    <div dir="ltr" className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex flex-col items-center justify-between p-4 sm:p-6 text-left">
       <div className="w-full max-w-5xl flex flex-wrap items-center justify-between gap-3 text-white">
         <div>
           <h3 className="text-base font-bold flex items-center gap-2">

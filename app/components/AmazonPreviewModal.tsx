@@ -144,7 +144,7 @@ export function AmazonPreviewModal({ project, onClose }: AmazonPreviewModalProps
   }, [project]);
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div dir="ltr" className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 text-left">
       <div className="w-full max-w-5xl bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]">
         <div className="px-6 py-3.5 bg-[#131921] text-white flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-sm font-semibold">
