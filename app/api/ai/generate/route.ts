@@ -1,8 +1,12 @@
 import { NextResponse } from "next/server";
+import {
+  getAuthenticatedRequestUser,
+  getSupabaseAdmin,
+} from "@/app/lib/supabase/server-admin";
 
 const rateMap = new Map<string, { count: number; resetAt: number }>();
 const WINDOW_MS = 60_000;
-const MAX_REQ_PER_WINDOW = 15;
+const MAX_REQ_PER_WINDOW = 10;
 
 export async function POST(request: Request) {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -44,6 +48,40 @@ export async function POST(request: Request) {
     );
   }
 
+  const user = await getAuthenticatedRequestUser(request);
+  const admin = getSupabaseAdmin();
+  let consumedUserId: string | null = null;
+  let remainingCredits: number | null = null;
+
+  // Enforce atomic credit deduction when service_role + user_profiles are active
+  if (admin) {
+    if (!user) {
+      return NextResponse.json(
+        { ok: false, error: "Please sign in to use free AI credits." },
+        { status: 401 }
+      );
+    }
+    const { data, error: rpcErr } = await admin.rpc("consume_ai_credit", {
+      p_user_id: user.id,
+    });
+    if (!rpcErr && Array.isArray(data) && data.length > 0) {
+      const row = data[0] as { allowed?: boolean; remaining?: number };
+      remainingCredits = typeof row.remaining === "number" ? row.remaining : 0;
+      if (!row.allowed) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: "No free AI credits left. Paste your own Gemini key or upgrade.",
+            remainingCredits,
+            outOfCredits: true,
+          },
+          { status: 402 }
+        );
+      }
+      consumedUserId = user.id;
+    }
+  }
+
   try {
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(
@@ -59,6 +97,9 @@ export async function POST(request: Request) {
       }
     );
     if (!res.ok) {
+      if (admin && consumedUserId) {
+        await admin.rpc("refund_ai_credit", { p_user_id: consumedUserId });
+      }
       return NextResponse.json(
         { ok: false, error: `Upstream Gemini API error (${res.status}).` },
         { status: 502 }
@@ -69,10 +110,16 @@ export async function POST(request: Request) {
     };
     const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "";
     if (!text) {
+      if (admin && consumedUserId) {
+        await admin.rpc("refund_ai_credit", { p_user_id: consumedUserId });
+      }
       return NextResponse.json({ ok: false, error: "Empty AI response." }, { status: 502 });
     }
-    return NextResponse.json({ ok: true, text });
+    return NextResponse.json({ ok: true, text, remainingCredits });
   } catch {
+    if (admin && consumedUserId) {
+      await admin.rpc("refund_ai_credit", { p_user_id: consumedUserId });
+    }
     return NextResponse.json(
       { ok: false, error: "Failed to reach Gemini API." },
       { status: 502 }

@@ -1,14 +1,16 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, Copy, Globe, KeyRound, Sparkles, Wand2, X } from "lucide-react";
 import {
+  fetchAiCreditStatus,
   generateColoringPromptsWithAi,
   generateDescriptionWithAi,
   generateKeywordsWithAi,
   loadLocalAiKey,
   localizeListingWithAi,
   saveLocalAiKey,
+  type AiCreditStatus,
 } from "../lib/ai-studio";
 import type { BookProjectV2 } from "../lib/studio-types";
 
@@ -31,6 +33,21 @@ export function AiStudioModal({
   const [promptCount, setPromptCount] = useState(40);
   const [targetLang, setTargetLang] = useState<"Spanish" | "French" | "German" | "Italian">("Spanish");
   const [copied, setCopied] = useState(false);
+  const [creditStatus, setCreditStatus] = useState<AiCreditStatus | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetchAiCreditStatus().then((st) => {
+      if (active) setCreditStatus(st);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  function refreshCredits() {
+    void fetchAiCreditStatus().then(setCreditStatus);
+  }
 
   function persistKey(val: string) {
     setApiKey(val);
@@ -47,8 +64,26 @@ export function AiStudioModal({
               AI Publishing Studio (BYO Gemini Key or Built-in Templates)
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Key stays strictly in your browser&apos;s localStorage. Works offline with smart templates when blank.
+              Uses free server AI credits when enabled, your own Gemini key, or smart offline templates.
             </p>
+            {creditStatus && (
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
+                <span
+                  className={`px-2 py-0.5 rounded-full font-semibold ${
+                    creditStatus.serverKeyReady
+                      ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                      : "bg-slate-100 text-slate-600 border border-slate-200"
+                  }`}
+                >
+                  {creditStatus.serverKeyReady ? "Free Server AI Ready" : "Server AI Key Pending"}
+                </span>
+                {creditStatus.credits !== null && (
+                  <span className="px-2 py-0.5 rounded-full font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                    {creditStatus.credits} free credit{creditStatus.credits === 1 ? "" : "s"} left
+                  </span>
+                )}
+              </div>
+            )}
           </div>
           <button
             type="button"
@@ -94,6 +129,7 @@ export function AiStudioModal({
                   );
                 } finally {
                   setBusy("");
+                  refreshCredits();
                 }
               }}
               className="p-4 rounded-2xl border border-slate-200 bg-slate-50 hover:bg-indigo-50 hover:border-indigo-300 text-left space-y-1 transition"
@@ -125,6 +161,7 @@ export function AiStudioModal({
                   );
                 } finally {
                   setBusy("");
+                  refreshCredits();
                 }
               }}
               className="p-4 rounded-2xl border border-slate-200 bg-slate-50 hover:bg-indigo-50 hover:border-indigo-300 text-left space-y-1 transition"
@@ -181,6 +218,7 @@ export function AiStudioModal({
                     );
                   } finally {
                     setBusy("");
+                    refreshCredits();
                   }
                 }}
                 className="px-3.5 py-1.5 rounded-xl bg-slate-900 text-white font-semibold hover:bg-slate-800"
@@ -219,6 +257,7 @@ export function AiStudioModal({
                       setPrompts(res.prompts);
                     } finally {
                       setBusy("");
+                      refreshCredits();
                     }
                   }}
                   className="px-3.5 py-1.5 rounded-xl bg-indigo-600 text-white font-semibold hover:bg-indigo-700"

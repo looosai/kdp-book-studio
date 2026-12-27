@@ -1,6 +1,42 @@
 import type { BookProjectV2 } from "./studio-types";
+import { createClient, isSupabaseConfigured } from "./supabase/client";
 
 const AI_KEY_STORAGE = "kdp_book_studio_gemini_key_v1";
+
+export interface AiCreditStatus {
+  serverKeyReady: boolean;
+  credits: number | null;
+  plan: string;
+}
+
+async function getAccessToken(): Promise<string | null> {
+  if (!isSupabaseConfigured()) return null;
+  try {
+    const supabase = createClient();
+    const { data } = await supabase.auth.getSession();
+    return data.session?.access_token ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchAiCreditStatus(): Promise<AiCreditStatus> {
+  try {
+    const token = await getAccessToken();
+    const res = await fetch("/api/ai/credits", {
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    });
+    if (!res.ok) return { serverKeyReady: false, credits: null, plan: "free" };
+    const data = (await res.json()) as Partial<AiCreditStatus>;
+    return {
+      serverKeyReady: Boolean(data.serverKeyReady),
+      credits: typeof data.credits === "number" ? data.credits : null,
+      plan: data.plan || "free",
+    };
+  } catch {
+    return { serverKeyReady: false, credits: null, plan: "free" };
+  }
+}
 
 export function loadLocalAiKey(): string {
   if (typeof window === "undefined") return "";
@@ -41,9 +77,13 @@ async function callGeminiText(apiKey: string, prompt: string): Promise<string> {
   }
 
   // 2. Otherwise try optional server-side Next.js proxy route (/api/ai/generate)
+  const token = await getAccessToken();
   const res = await fetch("/api/ai/generate", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
     body: JSON.stringify({ prompt }),
   });
   if (!res.ok) {
