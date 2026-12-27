@@ -203,8 +203,16 @@ export default function WelcomeLandingPage() {
         </div>
       </section>
 
-      <footer className="max-w-6xl mx-auto px-6 py-8 border-t border-white/10 text-center text-xs text-slate-400">
-        KDP Book Studio — Independent publishing workbench for creators.
+      <footer className="max-w-6xl mx-auto px-6 py-8 border-t border-white/10 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-400">
+        <span>KDP Book Studio — Independent publishing workbench for creators.</span>
+        <div className="flex items-center gap-4">
+          <Link href="/privacy" className="hover:text-white transition">
+            Privacy Policy
+          </Link>
+          <Link href="/terms" className="hover:text-white transition">
+            Terms of Service
+          </Link>
+        </div>
       </footer>
     </div>
   );
