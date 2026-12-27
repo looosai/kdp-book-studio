@@ -417,6 +417,7 @@ export async function buildInteriorPdfBytes(
 
     const processedUrl =
       project.cleanup?.enabled ||
+      project.cleanup?.removeCornerWatermark ||
       (project.cleanup?.borderStyle && project.cleanup.borderStyle !== "none")
         ? await processLineArtDataUrl(asset.dataUrl, project.cleanup)
         : asset.dataUrl;

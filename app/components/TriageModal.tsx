@@ -6,12 +6,18 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Eraser,
   RotateCw,
   Sparkles,
   Trash2,
+  Wand2,
   X,
 } from "lucide-react";
-import { processLineArtDataUrl, rotateBookAsset } from "../lib/image-tools";
+import {
+  autoRepairBookAsset,
+  processLineArtDataUrl,
+  rotateBookAsset,
+} from "../lib/image-tools";
 import {
   getEffectiveDpi,
   type BookAsset,
@@ -23,6 +29,7 @@ interface TriageModalProps {
   startIndex: number;
   onToggleApprove: (pageId: string, approved: boolean) => void;
   onReplaceAsset: (pageId: string, nextAsset: BookAsset) => void;
+  onOpenRepairStudio?: (asset: BookAsset) => void;
   onDelete: (pageId: string) => void;
   onClose: () => void;
 }
@@ -32,6 +39,7 @@ export function TriageModal({
   startIndex,
   onToggleApprove,
   onReplaceAsset,
+  onOpenRepairStudio,
   onDelete,
   onClose,
 }: TriageModalProps) {
@@ -40,6 +48,8 @@ export function TriageModal({
   );
   const [showCleaned, setShowCleaned] = useState(false);
   const [rotating, setRotating] = useState(false);
+  const [repairing, setRepairing] = useState(false);
+  const [repairNote, setRepairNote] = useState("");
   const [cleanedCache, setCleanedCache] = useState<Record<string, string>>({});
 
   const safeIndex = Math.min(index, Math.max(0, project.pages.length - 1));
@@ -157,6 +167,11 @@ export function TriageModal({
                 Lines near edge
               </span>
             )}
+            {asset.marginScan?.hasCornerMark && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-fuchsia-50 text-fuchsia-800 font-medium">
+                Corner mark
+              </span>
+            )}
             <button
               type="button"
               onClick={() => setShowCleaned((v) => !v)}
@@ -171,7 +186,7 @@ export function TriageModal({
             </button>
             <button
               type="button"
-              disabled={rotating}
+              disabled={rotating || repairing}
               onClick={async () => {
                 setRotating(true);
                 try {
@@ -191,6 +206,52 @@ export function TriageModal({
               <RotateCw className="h-3.5 w-3.5" />
               {rotating ? "Rotating..." : "Rotate 90°"}
             </button>
+            <button
+              type="button"
+              disabled={rotating || repairing}
+              onClick={async () => {
+                setRepairing(true);
+                setRepairNote("");
+                try {
+                  const repaired = await autoRepairBookAsset(asset, {
+                    targetWidthPx: Math.round(project.trimWidthIn * 300),
+                    targetHeightPx: Math.round(project.trimHeightIn * 300),
+                    cleanGrayBackground: true,
+                    removeCornerMark: true,
+                    addSafeMargin: Boolean(
+                      asset.marginScan?.hasSafeMarginIntrusion && !project.fullBleedArt
+                    ),
+                    upscaleIfLowRes: true,
+                  });
+                  onReplaceAsset(asset.id, repaired);
+                  setCleanedCache((prev) => {
+                    const next = { ...prev };
+                    delete next[asset.id];
+                    return next;
+                  });
+                  setRepairNote(`Fixed! ${repaired.widthPx}×${repaired.heightPx}px`);
+                } finally {
+                  setRepairing(false);
+                }
+              }}
+              className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700 disabled:opacity-40"
+            >
+              <Wand2 className="h-3.5 w-3.5" />
+              {repairing ? "Fixing..." : "Auto-Fix Image"}
+            </button>
+            {onOpenRepairStudio && (
+              <button
+                type="button"
+                onClick={() => onOpenRepairStudio(asset)}
+                className="inline-flex items-center gap-1 px-3 py-1 rounded-lg border border-indigo-300 bg-indigo-50 text-indigo-800 font-semibold hover:bg-indigo-100"
+              >
+                <Eraser className="h-3.5 w-3.5" />
+                Touch-Up Studio
+              </button>
+            )}
+            {repairNote && (
+              <span className="text-emerald-700 font-semibold">{repairNote}</span>
+            )}
           </div>
 
           <div className="flex items-center gap-2">

@@ -30,6 +30,8 @@ export interface MarginScanResult {
   leftDarkRatio: number;
   rightDarkRatio: number;
   hasWhiteBleedEdge: boolean;
+  hasCornerMark?: boolean;
+  cornerFaintGrayRatio?: number;
 }
 
 export interface BookAsset {
@@ -63,6 +65,7 @@ export interface LineArtCleanupSettings {
   whitePoint: number; // 180..255 (pixels brighter than this snap to pure white)
   blackPoint: number; // 0..100 (pixels darker than this snap to pure black)
   borderStyle: BorderFrameStyle;
+  removeCornerWatermark?: boolean;
 }
 
 export interface BookMatterSettings {
@@ -239,6 +242,7 @@ export const DEFAULT_CLEANUP: LineArtCleanupSettings = {
   whitePoint: 225,
   blackPoint: 45,
   borderStyle: "none",
+  removeCornerWatermark: false,
 };
 
 export const DEFAULT_MATTER: BookMatterSettings = {
@@ -521,7 +525,8 @@ export function runQualityChecks(project: BookProjectV2): QaFinding[] {
   const approvedPages = project.pages.filter((p) => p.approved);
   const wrap = computeWrapDimensions(project);
 
-  // 1. Approved pages
+  // 1. Approved pages & KDP format minimum check (24p paperback / 75p hardcover)
+  const minKdpPages = project.bookFormat === "hardcover" ? 75 : 24;
   if (approvedPages.length === 0) {
     findings.push({
       id: "no-approved-pages",
@@ -531,13 +536,16 @@ export function runQualityChecks(project: BookProjectV2): QaFinding[] {
         "Upload and approve at least one PNG or JPG page before exporting the interior PDF.",
       targetSection: "illustrations",
     });
-  } else if (wrap.contentPages < 24) {
+  } else if (wrap.contentPages < minKdpPages) {
+    const pagesNeeded = minKdpPages - wrap.contentPages;
+    const artNeeded = Math.ceil(pagesNeeded / (project.includeBlankBacks ? 2 : 1));
     findings.push({
       id: "min-pages-kdp",
       severity: "warn",
-      title: `Below KDP 24-page minimum (${wrap.contentPages}p)`,
-      detail:
-        "Amazon KDP requires at least 24 paperback pages. Add more illustrations, enable blank reverse pages, or toggle front/back matter.",
+      title: `Below KDP ${minKdpPages}-page ${project.bookFormat} minimum (${wrap.contentPages}p)`,
+      detail: `Add about ${artNeeded} more illustration(s) (${pagesNeeded} pages needed)${
+        project.includeBlankBacks ? "" : ", enable blank reverse pages,"
+      } or toggle front/back matter to reach ${minKdpPages} pages.`,
       targetSection: "illustrations",
     });
   } else {
@@ -606,6 +614,18 @@ export function runQualityChecks(project: BookProjectV2): QaFinding[] {
         detail:
           "Full-bleed mode is enabled, but this image has white edges. Turn off full-bleed or crop tighter.",
         targetSection: "illustrations",
+        pageIndex: idx,
+      });
+    }
+
+    if (page.marginScan?.hasCornerMark) {
+      findings.push({
+        id: `corner-mark-${page.id}`,
+        severity: "warn",
+        title: `Faint corner mark / watermark on Page ${idx + 1}`,
+        detail:
+          "Detected subtle light-gray residue in the bottom-right corner. Enable 'Clean corner AI marks' in Interior PDF to remove it without erasing black ink.",
+        targetSection: "interior-pdf",
         pageIndex: idx,
       });
     }

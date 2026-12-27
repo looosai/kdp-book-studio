@@ -58,6 +58,7 @@ import { CommandPalette, type PaletteAction } from "./components/CommandPalette"
 import { Cover3DMockup } from "./components/Cover3DMockup";
 import { CoverOverlayPreview } from "./components/CoverOverlayPreview";
 import { DuplicateInspectorModal } from "./components/DuplicateInspectorModal";
+import { ImageRepairModal } from "./components/ImageRepairModal";
 import { LanguageSwitcher } from "./components/LanguageSwitcher";
 import { LineArtCompareSlider } from "./components/LineArtCompareSlider";
 import { ReadinessScoreCard } from "./components/ReadinessScoreCard";
@@ -82,6 +83,7 @@ import {
   saveBrandPresets,
 } from "./lib/brand-presets";
 import {
+  autoRepairBookAsset,
   buildProjectBundleBlob,
   extractDominantColorHex,
   fileToBookAsset,
@@ -260,6 +262,7 @@ export default function KdpBookStudioPage() {
   const [showActivityModal, setShowActivityModal] = useState(false);
   const [showAiModal, setShowAiModal] = useState(false);
   const [showAmazonModal, setShowAmazonModal] = useState(false);
+  const [repairAsset, setRepairAsset] = useState<BookAsset | null>(null);
   const [showPalette, setShowPalette] = useState(false);
   const [darkMode, setDarkMode] = useState(false);
   const [locale, setLocale] = useState<Locale>("en");
@@ -882,6 +885,61 @@ export default function KdpBookStudioPage() {
     }));
   }
 
+  async function handleAutoFixFlaggedImages() {
+    const targetProject = activeProject;
+    const reqW = Math.round(targetProject.trimWidthIn * 300);
+    const reqH = Math.round(targetProject.trimHeightIn * 300);
+    const flagged = targetProject.pages.filter((p) => {
+      const dpi = getEffectiveDpi(
+        p,
+        targetProject.trimWidthIn,
+        targetProject.trimHeightIn,
+        targetProject.fullBleedArt,
+        targetProject.bleedIn
+      );
+      return (
+        Boolean(p.marginScan?.hasCornerMark) ||
+        Boolean(p.marginScan?.hasSafeMarginIntrusion && !targetProject.fullBleedArt) ||
+        (dpi > 0 && dpi < 240)
+      );
+    });
+    const targets = flagged.length > 0 ? flagged : targetProject.pages;
+    if (targets.length === 0) return;
+
+    setBusyLabel("Repairing illustrations...");
+    setExportProgress(5);
+    const repairedMap = new Map<string, BookAsset>();
+    try {
+      for (let i = 0; i < targets.length; i += 1) {
+        const asset = targets[i];
+        setBusyLabel(`Auto-fixing page ${i + 1} of ${targets.length}...`);
+        setExportProgress(Math.round(((i + 1) / targets.length) * 100));
+        const fixed = await autoRepairBookAsset(asset, {
+          targetWidthPx: reqW,
+          targetHeightPx: reqH,
+          cleanGrayBackground: true,
+          removeCornerMark: true,
+          addSafeMargin: Boolean(
+            asset.marginScan?.hasSafeMarginIntrusion && !targetProject.fullBleedArt
+          ),
+          upscaleIfLowRes: true,
+        });
+        repairedMap.set(asset.id, fixed);
+      }
+      updateProjectForId(targetProject.id, (prev) => ({
+        ...prev,
+        pages: prev.pages.map((p) => repairedMap.get(p.id) || p),
+      }));
+      setBanner({
+        tone: "ok",
+        text: `Auto-fixed ${repairedMap.size} illustration(s) (cleaned gray tint, corner marks, safe margins & low-res upscale). Press Ctrl+Z to undo.`,
+      });
+    } finally {
+      setBusyLabel("");
+      setExportProgress(0);
+    }
+  }
+
   function sortPagesNaturally() {
     updateProject((prev) => ({
       ...prev,
@@ -961,6 +1019,7 @@ export default function KdpBookStudioPage() {
         : "Illustrations created externally with AI assistance and manually reviewed for print quality.";
       if (!prev.aiDisclosureNotes.trim()) fixes.push("added default AI disclosure");
       if (!prev.cleanup.enabled) fixes.push("enabled line-art cleanup");
+      if (!prev.cleanup.removeCornerWatermark) fixes.push("enabled corner AI-mark cleaner");
 
       return {
         ...prev,
@@ -968,7 +1027,11 @@ export default function KdpBookStudioPage() {
         autoPadEvenPages: true,
         spineColorHex: spineHex,
         aiDisclosureNotes: nextDisclosure,
-        cleanup: { ...prev.cleanup, enabled: true },
+        cleanup: {
+          ...prev.cleanup,
+          enabled: true,
+          removeCornerWatermark: true,
+        },
       };
     });
 
@@ -2020,6 +2083,16 @@ export default function KdpBookStudioPage() {
                   <>
                     <button
                       type="button"
+                      disabled={Boolean(busyLabel)}
+                      onClick={() => void handleAutoFixFlaggedImages()}
+                      title="Clean gray tints, erase corner marks, add safe margins, and upscale low-res pages"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-fuchsia-200 bg-fuchsia-50 text-fuchsia-800 text-xs font-semibold hover:bg-fuchsia-100 disabled:opacity-50"
+                    >
+                      <Wand2 className="h-3.5 w-3.5" />
+                      Fix All Images
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setTriageStartIndex(0)}
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 text-xs font-semibold hover:bg-indigo-100"
                     >
@@ -2217,6 +2290,11 @@ export default function KdpBookStudioPage() {
                       {marginWarn && (
                         <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-amber-500/90 text-white text-[10px] font-semibold">
                           Edge
+                        </span>
+                      )}
+                      {page.marginScan?.hasCornerMark && (
+                        <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-fuchsia-600/90 text-white text-[10px] font-semibold">
+                          Mark
                         </span>
                       )}
                       {dpi > 0 && dpi < 240 && (
@@ -2484,6 +2562,25 @@ export default function KdpBookStudioPage() {
                   <span>
                     <strong>Auto-clean coloring lines</strong> on export
                     (removes gray background tint)
+                  </span>
+                </label>
+                <label className="flex items-center gap-2 text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(activeProject.cleanup.removeCornerWatermark)}
+                    onChange={(e) =>
+                      updateProject((p) => ({
+                        ...p,
+                        cleanup: {
+                          ...p.cleanup,
+                          removeCornerWatermark: e.target.checked,
+                        },
+                      }))
+                    }
+                  />
+                  <span>
+                    <strong>Clean corner AI marks</strong> (erases faint gray
+                    bottom-right corner watermarks while keeping black ink)
                   </span>
                 </label>
 
@@ -3295,8 +3392,25 @@ export default function KdpBookStudioPage() {
             startIndex={triageStartIndex}
             onToggleApprove={setPageApproved}
             onReplaceAsset={replacePageAsset}
+            onOpenRepairStudio={(asset) => setRepairAsset(asset)}
             onDelete={removePageById}
             onClose={() => setTriageStartIndex(null)}
+          />
+        )}
+
+        {repairAsset && (
+          <ImageRepairModal
+            asset={repairAsset}
+            trimWidthIn={activeProject.trimWidthIn}
+            trimHeightIn={activeProject.trimHeightIn}
+            onSave={(repaired) => {
+              replacePageAsset(repairAsset.id, repaired);
+              setBanner({
+                tone: "ok",
+                text: `Saved repaired image "${repaired.name}" (${repaired.widthPx}×${repaired.heightPx}px). Press Ctrl+Z to undo.`,
+              });
+            }}
+            onClose={() => setRepairAsset(null)}
           />
         )}
 

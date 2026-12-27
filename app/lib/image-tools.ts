@@ -102,6 +102,8 @@ export async function analyzeImageDataUrl(dataUrl: string): Promise<{
   let bottomTotal = 0;
   let leftTotal = 0;
   let rightTotal = 0;
+  let cornerFaintGray = 0;
+  let cornerTotal = 0;
 
   if (sctx) {
     sctx.fillStyle = "#ffffff";
@@ -110,29 +112,39 @@ export async function analyzeImageDataUrl(dataUrl: string): Promise<{
     const d = sctx.getImageData(0, 0, scanW, scanH).data;
     const stripX = Math.max(2, Math.round(scanW * 0.04));
     const stripY = Math.max(2, Math.round(scanH * 0.04));
-    const isDark = (x: number, y: number) => {
+    const cornerX0 = Math.round(scanW * 0.78);
+    const cornerX1 = Math.round(scanW * 0.98);
+    const cornerY0 = Math.round(scanH * 0.84);
+    const cornerY1 = Math.round(scanH * 0.98);
+    const pixelLum = (x: number, y: number) => {
       const idx = (y * scanW + x) * 4;
-      const lum = d[idx] * 0.299 + d[idx + 1] * 0.587 + d[idx + 2] * 0.114;
-      return lum < 160;
+      return d[idx] * 0.299 + d[idx + 1] * 0.587 + d[idx + 2] * 0.114;
     };
 
     for (let y = 0; y < scanH; y += 1) {
       for (let x = 0; x < scanW; x += 1) {
+        const lum = pixelLum(x, y);
+        const isDark = lum < 160;
         if (y < stripY) {
           topTotal += 1;
-          if (isDark(x, y)) topDark += 1;
+          if (isDark) topDark += 1;
         }
         if (y >= scanH - stripY) {
           bottomTotal += 1;
-          if (isDark(x, y)) bottomDark += 1;
+          if (isDark) bottomDark += 1;
         }
         if (x < stripX) {
           leftTotal += 1;
-          if (isDark(x, y)) leftDark += 1;
+          if (isDark) leftDark += 1;
         }
         if (x >= scanW - stripX) {
           rightTotal += 1;
-          if (isDark(x, y)) rightDark += 1;
+          if (isDark) rightDark += 1;
+        }
+        if (x >= cornerX0 && x <= cornerX1 && y >= cornerY0 && y <= cornerY1) {
+          cornerTotal += 1;
+          // Faint gray AI corner sparkle/watermark signature
+          if (lum >= 182 && lum <= 246) cornerFaintGray += 1;
         }
       }
     }
@@ -142,6 +154,7 @@ export async function analyzeImageDataUrl(dataUrl: string): Promise<{
   const bottomDarkRatio = bottomTotal ? bottomDark / bottomTotal : 0;
   const leftDarkRatio = leftTotal ? leftDark / leftTotal : 0;
   const rightDarkRatio = rightTotal ? rightDark / rightTotal : 0;
+  const cornerFaintGrayRatio = cornerTotal ? cornerFaintGray / cornerTotal : 0;
   const maxDark = Math.max(topDarkRatio, bottomDarkRatio, leftDarkRatio, rightDarkRatio);
   const minDark = Math.min(topDarkRatio, bottomDarkRatio, leftDarkRatio, rightDarkRatio);
 
@@ -156,6 +169,8 @@ export async function analyzeImageDataUrl(dataUrl: string): Promise<{
       leftDarkRatio,
       rightDarkRatio,
       hasWhiteBleedEdge: minDark < 0.005,
+      hasCornerMark: cornerFaintGrayRatio > 0.018,
+      cornerFaintGrayRatio,
     },
   };
 }
@@ -249,7 +264,7 @@ export async function processLineArtDataUrl(
   dataUrl: string,
   settings: LineArtCleanupSettings
 ): Promise<string> {
-  if (!settings.enabled && settings.borderStyle === "none") {
+  if (!settings.enabled && !settings.removeCornerWatermark && settings.borderStyle === "none") {
     return dataUrl;
   }
   const img = await loadHtmlImage(dataUrl);
@@ -300,6 +315,26 @@ export async function processLineArtDataUrl(
       d[i + 2] = b;
     }
     ctx.putImageData(imgData, 0, 0);
+  }
+
+  // Targeted bottom-right corner cleanup: removes faint light-gray AI watermarks
+  // while keeping crisp black borders and artwork lines completely untouched!
+  if (settings.removeCornerWatermark) {
+    const cx0 = Math.floor(w * 0.78);
+    const cy0 = Math.floor(h * 0.85);
+    const cw = Math.max(1, w - cx0);
+    const ch = Math.max(1, h - cy0);
+    const cornerData = ctx.getImageData(cx0, cy0, cw, ch);
+    const cd = cornerData.data;
+    for (let i = 0; i < cd.length; i += 4) {
+      const lum = cd[i] * 0.299 + cd[i + 1] * 0.587 + cd[i + 2] * 0.114;
+      if (lum > 165) {
+        cd[i] = 255;
+        cd[i + 1] = 255;
+        cd[i + 2] = 255;
+      }
+    }
+    ctx.putImageData(cornerData, cx0, cy0);
   }
 
   drawBorderFrame(ctx, w, h, settings.borderStyle);
@@ -789,6 +824,258 @@ export async function exportAPlusLookInsidePngBlob(
       else reject(new Error("Failed to encode Look Inside banner."));
     }, "image/png");
   });
+}
+
+export interface AutoRepairOptions {
+  targetWidthPx?: number;
+  targetHeightPx?: number;
+  cleanGrayBackground?: boolean;
+  removeCornerMark?: boolean;
+  addSafeMargin?: boolean;
+  upscaleIfLowRes?: boolean;
+  thickenLines?: boolean;
+  stripOuterBorder?: boolean;
+  uniformBorderStyle?: BorderFrameStyle;
+}
+
+/**
+ * Finds and trims a source rectangular border frame near the outer edges (up to 10% inward)
+ * so books with mixed thick/thin AI borders become visually uniform.
+ */
+function stripSourceBorderFrame(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number
+): { sx: number; sy: number; sw: number; sh: number } {
+  const data = ctx.getImageData(0, 0, w, h).data;
+  const isDark = (x: number, y: number) => {
+    const idx = (y * w + x) * 4;
+    return data[idx] * 0.299 + data[idx + 1] * 0.587 + data[idx + 2] * 0.114 < 120;
+  };
+  const maxScanX = Math.round(w * 0.1);
+  const maxScanY = Math.round(h * 0.1);
+
+  const rowDarkRatio = (y: number) => {
+    let dark = 0;
+    const step = Math.max(1, Math.floor(w / 120));
+    let total = 0;
+    for (let x = maxScanX; x < w - maxScanX; x += step) {
+      total += 1;
+      if (isDark(x, y)) dark += 1;
+    }
+    return total ? dark / total : 0;
+  };
+  const colDarkRatio = (x: number) => {
+    let dark = 0;
+    const step = Math.max(1, Math.floor(h / 120));
+    let total = 0;
+    for (let y = maxScanY; y < h - maxScanY; y += step) {
+      total += 1;
+      if (isDark(x, y)) dark += 1;
+    }
+    return total ? dark / total : 0;
+  };
+
+  let top = 0;
+  let bottom = h - 1;
+  let left = 0;
+  let right = w - 1;
+
+  for (let y = 0; y < maxScanY; y += 1) {
+    if (rowDarkRatio(y) > 0.72) top = y + 6;
+  }
+  for (let y = h - 1; y >= h - maxScanY; y -= 1) {
+    if (rowDarkRatio(y) > 0.72) bottom = y - 6;
+  }
+  for (let x = 0; x < maxScanX; x += 1) {
+    if (colDarkRatio(x) > 0.72) left = x + 6;
+  }
+  for (let x = w - 1; x >= w - maxScanX; x -= 1) {
+    if (colDarkRatio(x) > 0.72) right = x - 6;
+  }
+
+  const sx = Math.max(0, Math.min(w - 10, left));
+  const sy = Math.max(0, Math.min(h - 10, top));
+  const sw = Math.max(10, Math.min(w - sx, right - sx));
+  const sh = Math.max(10, Math.min(h - sy, bottom - sy));
+  return { sx, sy, sw, sh };
+}
+
+/**
+ * Light 1px morphological dilation on dark pixels to thicken thin/fragile AI coloring lines.
+ */
+function thickenDarkOutlines(ctx: CanvasRenderingContext2D, w: number, h: number) {
+  const src = ctx.getImageData(0, 0, w, h);
+  const dst = ctx.createImageData(w, h);
+  const sd = src.data;
+  const dd = dst.data;
+  dd.set(sd);
+
+  for (let y = 1; y < h - 1; y += 1) {
+    for (let x = 1; x < w - 1; x += 1) {
+      const idx = (y * w + x) * 4;
+      const lum = sd[idx] * 0.299 + sd[idx + 1] * 0.587 + sd[idx + 2] * 0.114;
+      if (lum > 180) {
+        // Check 4-neighbors for dark stroke
+        const n1 = sd[((y - 1) * w + x) * 4];
+        const n2 = sd[((y + 1) * w + x) * 4];
+        const n3 = sd[(y * w + (x - 1)) * 4];
+        const n4 = sd[(y * w + (x + 1)) * 4];
+        const minN = Math.min(n1, n2, n3, n4);
+        if (minN < 90) {
+          dd[idx] = 0;
+          dd[idx + 1] = 0;
+          dd[idx + 2] = 0;
+        }
+      }
+    }
+  }
+  ctx.putImageData(dst, 0, 0);
+}
+
+/**
+ * Permanently repairs common KDP coloring-page defects on a BookAsset:
+ * - Optionally strips uneven outer source borders so all pages match
+ * - Removes faint gray AI corner marks without erasing black ink
+ * - Cleans gray/muddy background tint to pure #FFFFFF
+ * - Thickens fragile outlines (Bold Kids mode)
+ * - Adds a clean 6% white safe margin if lines crowd the outer edge
+ * - Upscales low-resolution line art cleanly toward 300 DPI print size
+ * - Optionally applies a uniform decorative border frame
+ */
+export async function autoRepairBookAsset(
+  asset: BookAsset,
+  opts: AutoRepairOptions = {}
+): Promise<BookAsset> {
+  const {
+    targetWidthPx = 2550,
+    targetHeightPx = 3300,
+    cleanGrayBackground = true,
+    removeCornerMark = true,
+    addSafeMargin = Boolean(asset.marginScan?.hasSafeMarginIntrusion),
+    upscaleIfLowRes = true,
+    thickenLines = false,
+    stripOuterBorder = false,
+    uniformBorderStyle = "none",
+  } = opts;
+
+  const img = await loadHtmlImage(asset.dataUrl);
+  const srcW = img.naturalWidth || 1000;
+  const srcH = img.naturalHeight || 1300;
+
+  // Stage source onto scratch canvas if we need to detect & strip uneven outer borders
+  let sx = 0;
+  let sy = 0;
+  let sw = srcW;
+  let sh = srcH;
+  const srcCanvas = document.createElement("canvas");
+  srcCanvas.width = srcW;
+  srcCanvas.height = srcH;
+  const sctx = srcCanvas.getContext("2d");
+  if (sctx) {
+    sctx.fillStyle = "#ffffff";
+    sctx.fillRect(0, 0, srcW, srcH);
+    sctx.drawImage(img, 0, 0, srcW, srcH);
+    if (stripOuterBorder) {
+      const crop = stripSourceBorderFrame(sctx, srcW, srcH);
+      sx = crop.sx;
+      sy = crop.sy;
+      sw = crop.sw;
+      sh = crop.sh;
+    }
+  }
+
+  let outW = srcW;
+  let outH = srcH;
+  const needsUpscale =
+    upscaleIfLowRes && Math.min(srcW, srcH) < Math.min(targetWidthPx, targetHeightPx) * 0.72;
+  if (needsUpscale) {
+    const factor = Math.min(
+      2.5,
+      Math.max(targetWidthPx / srcW, targetHeightPx / srcH)
+    );
+    outW = Math.min(3600, Math.round(srcW * factor));
+    outH = Math.min(4200, Math.round(srcH * factor));
+  }
+
+  const canvas = document.createElement("canvas");
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return asset;
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, outW, outH);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
+  const padX = addSafeMargin || stripOuterBorder ? Math.round(outW * 0.06) : 0;
+  const padY = addSafeMargin || stripOuterBorder ? Math.round(outH * 0.06) : 0;
+  ctx.drawImage(srcCanvas, sx, sy, sw, sh, padX, padY, outW - padX * 2, outH - padY * 2);
+
+  // Clean background tint & sharpen line art after resize
+  if (cleanGrayBackground || needsUpscale) {
+    const imgData = ctx.getImageData(0, 0, outW, outH);
+    const d = imgData.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const gray = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
+      let v = ((gray - 45) / (225 - 45)) * 255;
+      v = (v - 128) * 1.45 + 128;
+      if (v > 228) v = 255;
+      else if (v < 36) v = 0;
+      else v = Math.max(0, Math.min(255, v));
+      d[i] = v;
+      d[i + 1] = v;
+      d[i + 2] = v;
+    }
+    ctx.putImageData(imgData, 0, 0);
+  }
+
+  // Targeted bottom-right corner faint watermark cleanup
+  if (removeCornerMark) {
+    const cx0 = Math.floor(outW * 0.78);
+    const cy0 = Math.floor(outH * 0.85);
+    const cw = Math.max(1, outW - cx0);
+    const ch = Math.max(1, outH - cy0);
+    const cornerData = ctx.getImageData(cx0, cy0, cw, ch);
+    const cd = cornerData.data;
+    for (let i = 0; i < cd.length; i += 4) {
+      const lum = cd[i] * 0.299 + cd[i + 1] * 0.587 + cd[i + 2] * 0.114;
+      if (lum > 165) {
+        cd[i] = 255;
+        cd[i + 1] = 255;
+        cd[i + 2] = 255;
+      }
+    }
+    ctx.putImageData(cornerData, cx0, cy0);
+  }
+
+  if (thickenLines) {
+    thickenDarkOutlines(ctx, outW, outH);
+  }
+
+  if (uniformBorderStyle && uniformBorderStyle !== "none") {
+    drawBorderFrame(ctx, outW, outH, uniformBorderStyle);
+  }
+
+  const repairedUrl = canvas.toDataURL("image/png");
+  const analysis = await analyzeImageDataUrl(repairedUrl).catch(() => ({
+    widthPx: outW,
+    heightPx: outH,
+    dHash: asset.dHash || "",
+    marginScan: asset.marginScan,
+  }));
+
+  return {
+    ...asset,
+    dataUrl: repairedUrl,
+    mimeType: "image/png",
+    widthPx: analysis.widthPx,
+    heightPx: analysis.heightPx,
+    hash: `${analysis.widthPx}x${analysis.heightPx}:${quickHash(repairedUrl)}`,
+    dHash: analysis.dHash,
+    marginScan: analysis.marginScan,
+  };
 }
 
 /**

@@ -190,4 +190,31 @@ describe("Compliance Scanner, Keywords, Duplicates & Score", () => {
     const report = computeReadinessScore(p);
     expect(report.score).toBeGreaterThanOrEqual(85);
   });
+
+  it("flags faint bottom-right corner marks and exact hardcover page shortfalls", async () => {
+    const { runQualityChecks } = await import("../app/lib/studio-types");
+    const p = normalizeProject({
+      id: "qa-test",
+      bookFormat: "paperback",
+      includeBlankBacks: true,
+      pages: [
+        {
+          ...makeAsset("w1", "turtle.png", "wt1"),
+          marginScan: {
+            hasSafeMarginIntrusion: false,
+            topDarkRatio: 0,
+            bottomDarkRatio: 0,
+            leftDarkRatio: 0,
+            rightDarkRatio: 0,
+            hasWhiteBleedEdge: true,
+            hasCornerMark: true,
+            cornerFaintGrayRatio: 0.05,
+          },
+        },
+      ],
+    });
+    const findings = runQualityChecks(p);
+    expect(findings.some((f) => f.id.startsWith("corner-mark-"))).toBe(true);
+    expect(findings.some((f) => f.id === "min-pages-kdp" && f.detail.includes("11 more illustration"))).toBe(true);
+  });
 });
