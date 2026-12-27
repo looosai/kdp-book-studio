@@ -12,9 +12,11 @@ import {
 } from "lucide-react";
 import { LaunchChecklistCard } from "../LaunchChecklistCard";
 import { ReadinessScoreCard } from "../ReadinessScoreCard";
+import { TRANSLATIONS, type Locale } from "../../lib/i18n";
 import type { BookProjectV2, SectionId, WrapDimensions } from "../../lib/studio-types";
 
 interface DashboardViewProps {
+  locale: Locale;
   projectsCount: number;
   approvedCount: number;
   wrap: WrapDimensions;
@@ -26,6 +28,7 @@ interface DashboardViewProps {
 }
 
 export function DashboardView({
+  locale,
   projectsCount,
   approvedCount,
   wrap,
@@ -35,6 +38,7 @@ export function DashboardView({
   onAutoFixAll,
   onUpdateProject,
 }: DashboardViewProps) {
+  const t = TRANSLATIONS[locale];
   return (
     <section className="space-y-5">
       <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-[#2e63f6] via-[#5d56f3] to-[#a366e8] text-white px-7 py-7 shadow-md shadow-indigo-500/15 flex flex-wrap items-center justify-between gap-6">
@@ -44,10 +48,10 @@ export function DashboardView({
           </div>
           <div>
             <h2 className="text-xl sm:text-2xl font-bold tracking-tight">
-              Your Book Journey Starts Here
+              {t.heroTitle}
             </h2>
             <p className="text-sm text-white/85 mt-1">
-              Line-art cleanup, perceptual duplicate checks, 3D mockups, activity generators, and KDP royalty math — all in one studio.
+              {t.heroDesc}
             </p>
           </div>
         </div>
@@ -56,7 +60,7 @@ export function DashboardView({
           onClick={() => onNavigate("listing-seo")}
           className="inline-flex items-center gap-2 px-5 py-3 rounded-2xl bg-white text-slate-900 text-sm font-semibold shadow-sm hover:bg-slate-50 transition"
         >
-          Royalty &amp; SEO
+          {t.royaltySeoBtn}
           <ArrowRight className="h-4 w-4" />
         </button>
       </div>
@@ -67,7 +71,7 @@ export function DashboardView({
             <FolderKanban className="h-5 w-5" />
           </div>
           <div>
-            <p className="text-xs font-medium text-slate-500">Projects</p>
+            <p className="text-xs font-medium text-slate-500">{t.kpiProjects}</p>
             <p className="text-2xl font-bold text-slate-900 leading-tight">
               {projectsCount}
             </p>
@@ -79,7 +83,7 @@ export function DashboardView({
             <CheckCircle2 className="h-5 w-5" />
           </div>
           <div>
-            <p className="text-xs font-medium text-slate-500">Approved Pages</p>
+            <p className="text-xs font-medium text-slate-500">{t.kpiApprovedPages}</p>
             <p className="text-2xl font-bold text-slate-900 leading-tight">
               {approvedCount}
             </p>
@@ -92,7 +96,7 @@ export function DashboardView({
           </div>
           <div>
             <p className="text-xs font-medium text-slate-500">
-              Est. Interior / Gutter
+              {t.kpiEstInterior}
             </p>
             <p className="text-2xl font-bold text-slate-900 leading-tight">
               {wrap.estPages}p
@@ -108,7 +112,7 @@ export function DashboardView({
             <BookOpen className="h-5 w-5" />
           </div>
           <div>
-            <p className="text-xs font-medium text-slate-500">Spine (est.)</p>
+            <p className="text-xs font-medium text-slate-500">{t.kpiSpine}</p>
             <p className="text-2xl font-bold text-slate-900 leading-tight">
               {wrap.spineIn.toFixed(3)}&quot;
             </p>
@@ -127,10 +131,10 @@ export function DashboardView({
           </div>
           <div>
             <h3 className="text-lg font-bold text-slate-900">
-              Pro Publishing Workflow
+              {t.proWorkflowTitle}
             </h3>
             <p className="text-sm text-slate-600 mt-1">
-              Press <kbd className="px-1.5 py-0.5 bg-white border rounded text-xs">Ctrl+K</kbd> anytime to jump between tools, generators, projects, and exports.
+              {t.proWorkflowDesc}
             </p>
           </div>
         </div>
@@ -140,7 +144,7 @@ export function DashboardView({
             onClick={() => onNavigate("illustrations")}
             className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#4f46e5] to-[#6366f1] text-white text-sm font-semibold shadow-sm hover:opacity-95 transition"
           >
-            Open Illustrations
+            {t.openIllustrations}
             <ArrowRight className="h-4 w-4" />
           </button>
           <button
@@ -149,7 +153,7 @@ export function DashboardView({
             className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white border border-slate-200 text-slate-800 text-sm font-semibold hover:bg-slate-50 transition"
           >
             <Eye className="h-4 w-4 text-indigo-600" />
-            Spread Preview
+            {t.spreadPreview}
           </button>
         </div>
       </div>

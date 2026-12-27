@@ -58,6 +58,7 @@ import { CommandPalette, type PaletteAction } from "./components/CommandPalette"
 import { Cover3DMockup } from "./components/Cover3DMockup";
 import { CoverOverlayPreview } from "./components/CoverOverlayPreview";
 import { DuplicateInspectorModal } from "./components/DuplicateInspectorModal";
+import { LanguageSwitcher } from "./components/LanguageSwitcher";
 import { LineArtCompareSlider } from "./components/LineArtCompareSlider";
 import { ReadinessScoreCard } from "./components/ReadinessScoreCard";
 import { SpreadPreview } from "./components/SpreadPreview";
@@ -65,6 +66,14 @@ import { TriageModal } from "./components/TriageModal";
 import { AuthScreen } from "./components/views/AuthScreen";
 import { DashboardView } from "./components/views/DashboardView";
 import { ProjectsView } from "./components/views/ProjectsView";
+import {
+  getLocaleDir,
+  loadSavedLocale,
+  saveLocale,
+  TRANSLATIONS,
+  type Locale,
+  type TranslationDict,
+} from "./lib/i18n";
 import { groupAnswerKeysAtBack } from "./lib/kdp-compliance";
 import {
   applyBrandPresetToProject,
@@ -150,19 +159,19 @@ type PendingExportAction =
 
 const NAV_ITEMS: {
   id: SectionId;
-  label: string;
+  labelKey: keyof TranslationDict;
   icon: typeof LayoutDashboard;
 }[] = [
-  { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { id: "projects", label: "My Projects", icon: FolderKanban },
-  { id: "new-book", label: "New Book", icon: Plus },
-  { id: "illustrations", label: "Illustrations", icon: Layers },
-  { id: "interior-pdf", label: "Interior PDF", icon: FileText },
-  { id: "cover-designer", label: "Cover Designer", icon: BookOpen },
-  { id: "quality-check", label: "Quality Check", icon: ShieldCheck },
-  { id: "listing-seo", label: "Listing & Royalty", icon: Tag },
-  { id: "downloads", label: "Downloads", icon: Download },
-  { id: "settings", label: "Settings", icon: Settings },
+  { id: "dashboard", labelKey: "navDashboard", icon: LayoutDashboard },
+  { id: "projects", labelKey: "navProjects", icon: FolderKanban },
+  { id: "new-book", labelKey: "navNewBook", icon: Plus },
+  { id: "illustrations", labelKey: "navIllustrations", icon: Layers },
+  { id: "interior-pdf", labelKey: "navInteriorPdf", icon: FileText },
+  { id: "cover-designer", labelKey: "navCoverDesigner", icon: BookOpen },
+  { id: "quality-check", labelKey: "navQualityCheck", icon: ShieldCheck },
+  { id: "listing-seo", labelKey: "navListingSeo", icon: Tag },
+  { id: "downloads", labelKey: "navDownloads", icon: Download },
+  { id: "settings", labelKey: "navSettings", icon: Settings },
 ];
 
 function makeUniqueId(prefix: string): string {
@@ -253,7 +262,20 @@ export default function KdpBookStudioPage() {
   const [showAmazonModal, setShowAmazonModal] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
   const [darkMode, setDarkMode] = useState(false);
+  const [locale, setLocale] = useState<Locale>("en");
   const exportAbortRef = useRef<AbortController | null>(null);
+
+  const t = TRANSLATIONS[locale];
+  const dir = getLocaleDir(locale);
+
+  function handleChangeLocale(next: Locale) {
+    setLocale(next);
+    saveLocale(next);
+    if (typeof document !== "undefined") {
+      document.documentElement.dir = getLocaleDir(next);
+      document.documentElement.lang = next;
+    }
+  }
   const [undoStack, setUndoStack] = useState<BookProjectV2[]>([]);
   const [redoStack, setRedoStack] = useState<BookProjectV2[]>([]);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -280,6 +302,7 @@ export default function KdpBookStudioPage() {
   const importBundleInputRef = useRef<HTMLInputElement | null>(null);
   const switcherRef = useRef<HTMLDivElement | null>(null);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
+  const loadedUserIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -297,6 +320,10 @@ export default function KdpBookStudioPage() {
     Promise.resolve().then(() => {
       if (!active) return;
       setPresets(loadBrandPresets());
+      const saved = loadSavedLocale();
+      setLocale(saved);
+      document.documentElement.dir = getLocaleDir(saved);
+      document.documentElement.lang = saved;
     });
 
     if (!configured) {
@@ -355,16 +382,22 @@ export default function KdpBookStudioPage() {
             : typeof user.user_metadata?.name === "string"
               ? user.user_metadata.name
               : "";
-        setCurrentUser({
+        const nextUser: StudioUser = {
           id: user.id,
           name: metaName.trim() || user.email?.split("@")[0] || "Creator",
           email: user.email ?? "",
           emailConfirmedAt: user.email_confirmed_at ?? null,
-        });
+        };
+        setCurrentUser((prev) =>
+          prev && prev.id === nextUser.id && prev.email === nextUser.email
+            ? prev
+            : nextUser
+        );
         setPendingVerifyEmail(null);
         setAuthInfo(null);
         setAuthError(null);
       } else {
+        loadedUserIdRef.current = null;
         setCurrentUser(null);
       }
       setAuthReady(true);
@@ -376,20 +409,27 @@ export default function KdpBookStudioPage() {
     };
   }, []);
 
+  const currentUserId = currentUser?.id ?? null;
+  const currentUserName = currentUser?.name ?? "Creator";
+
   useEffect(() => {
-    if (!currentUser) return;
+    if (!currentUserId) return;
+    // Only load workspace & navigate once per sign-in (never on browser tab refocus / token refresh!)
+    if (loadedUserIdRef.current === currentUserId) return;
+    loadedUserIdRef.current = currentUserId;
+
     const now = new Date().toISOString();
     let cancelled = false;
 
     async function loadUserWorkspace() {
-      const localRows = await loadProjectsForUserFromDb(currentUser!.id);
+      const localRows = await loadProjectsForUserFromDb(currentUserId!);
       const status = await checkCloudSyncReady();
       if (cancelled) return;
       setCloudStatus(status);
 
       let merged = [...localRows];
       if (status.available) {
-        const cloudRows = await pullCloudProjects(currentUser!.id);
+        const cloudRows = await pullCloudProjects(currentUserId!);
         if (cancelled) return;
         const localById = new Map(localRows.map((p) => [p.id, p]));
         for (const cp of cloudRows) {
@@ -403,7 +443,7 @@ export default function KdpBookStudioPage() {
             const hydrated = await hydrateProjectImagesFromCloud(cp);
             if (cancelled) return;
             localById.set(hydrated.id, hydrated);
-            void saveProjectForUserToDb(currentUser!.id, hydrated);
+            void saveProjectForUserToDb(currentUserId!, hydrated);
           }
         }
         merged = Array.from(localById.values()).sort((a, b) =>
@@ -416,16 +456,17 @@ export default function KdpBookStudioPage() {
         setActiveId(merged[0].id);
       } else {
         const starter = makeStarterProject(
-          currentUser!.name,
-          `proj-${currentUser!.id}`,
+          currentUserName,
+          `proj-${currentUserId}`,
           now
         );
         setProjects([starter]);
         setActiveId(starter.id);
-        void saveProjectForUserToDb(currentUser!.id, starter);
+        void saveProjectForUserToDb(currentUserId!, starter);
       }
       setSelectedIds([]);
-      setSection("dashboard");
+      // Only default to dashboard if user isn't already working on another section
+      setSection((prev) => prev || "dashboard");
     }
 
     void loadUserWorkspace();
@@ -433,7 +474,7 @@ export default function KdpBookStudioPage() {
     return () => {
       cancelled = true;
     };
-  }, [currentUser]);
+  }, [currentUserId, currentUserName]);
 
   useEffect(() => {
     if (!showProjectSwitcher && !showAccountMenu) return;
@@ -1239,6 +1280,8 @@ export default function KdpBookStudioPage() {
   if (!currentUser) {
     return (
       <AuthScreen
+        locale={locale}
+        onChangeLocale={handleChangeLocale}
         authMode={authMode}
         setAuthMode={setAuthMode}
         authName={authName}
@@ -1279,7 +1322,7 @@ export default function KdpBookStudioPage() {
   const paletteActions: PaletteAction[] = [
     ...NAV_ITEMS.map((item) => ({
       id: `nav-${item.id}`,
-      label: `Go to ${item.label}`,
+      label: `Go to ${t[item.labelKey]}`,
       group: "Navigation",
       onRun: () => setSection(item.id),
     })),
@@ -1304,7 +1347,7 @@ export default function KdpBookStudioPage() {
   ];
 
   return (
-    <div className={`min-h-screen flex bg-[#f5f7fc] text-slate-900 ${darkMode ? "studio-dark" : ""}`}>
+    <div dir={dir} className={`min-h-screen flex bg-[#f5f7fc] text-slate-900 ${darkMode ? "studio-dark" : ""}`}>
       <input
         ref={pageInputRef}
         type="file"
@@ -1385,7 +1428,7 @@ export default function KdpBookStudioPage() {
                 >
                   <span className="flex items-center gap-3">
                     <Icon className="h-4 w-4 shrink-0" />
-                    {item.label}
+                    {t[item.labelKey]}
                   </span>
                   {item.id === "illustrations" && (
                     <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-white/15 text-white">
@@ -1415,14 +1458,14 @@ export default function KdpBookStudioPage() {
                   cloudStatus.available ? "text-emerald-300" : "text-amber-300"
                 }`}
               />
-              {cloudStatus.available ? "Cloud Synced" : "Local IndexedDB"}
+              {cloudStatus.available ? t.cloudSynced : t.localIndexedDb}
             </span>
             <ChevronRight className="h-4 w-4 text-slate-400 group-hover:translate-x-0.5 transition" />
           </div>
           <p className="text-[11px] text-slate-300/80 mt-1.5 leading-relaxed">
             {cloudStatus.available
-              ? "Metadata synced to Supabase."
-              : "Click to view cloud sync SQL setup."}
+              ? t.cloudSyncedDesc
+              : t.localIndexedDbDesc}
           </p>
         </button>
       </aside>
@@ -1484,6 +1527,7 @@ export default function KdpBookStudioPage() {
           </div>
 
           <div className="flex items-center gap-2">
+            <LanguageSwitcher locale={locale} onChange={handleChangeLocale} compact />
             <div className="hidden md:flex items-center rounded-xl bg-white border border-slate-200 p-0.5">
               <button
                 type="button"
@@ -1530,7 +1574,7 @@ export default function KdpBookStudioPage() {
               className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 border border-indigo-200 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              AI Studio
+              {t.aiStudio}
             </button>
             <button
               type="button"
@@ -1538,7 +1582,7 @@ export default function KdpBookStudioPage() {
               className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-800 hover:bg-amber-100"
             >
               <ShoppingBag className="h-3.5 w-3.5" />
-              Amazon View
+              {t.amazonView}
             </button>
             <button
               type="button"
@@ -1546,7 +1590,7 @@ export default function KdpBookStudioPage() {
               className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50"
             >
               <Eye className="h-3.5 w-3.5 text-indigo-600" />
-              Flipbook
+              {t.flipbook}
             </button>
             <button
               type="button"
@@ -1591,7 +1635,7 @@ export default function KdpBookStudioPage() {
                     className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium text-rose-700 hover:bg-rose-50"
                   >
                     <LogOut className="h-3.5 w-3.5" />
-                    Sign Out / Switch User
+                    {t.signOut}
                   </button>
                 </div>
               )}
@@ -1602,11 +1646,11 @@ export default function KdpBookStudioPage() {
         <header className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="text-2xl sm:text-[30px] font-bold tracking-tight text-slate-900 flex items-center gap-2">
-              <span>Welcome to KDP Book Studio</span>
+              <span>{t.welcomeTitle}</span>
               <Sparkles className="h-6 w-6 text-amber-500" />
             </h1>
             <p className="text-sm text-slate-500 mt-0.5">
-              Pre-flight, clean, preview, price, and export print-ready Amazon KDP books.
+              {t.welcomeSubtitle}
             </p>
           </div>
 
@@ -1620,7 +1664,7 @@ export default function KdpBookStudioPage() {
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#5850ec] to-[#6d5dfc] text-white text-sm font-semibold shadow-sm hover:opacity-95 transition"
             >
               <Upload className="h-4 w-4" />
-              Upload Pages / ZIP
+              {t.uploadPagesZip}
             </button>
             <button
               type="button"
@@ -1628,7 +1672,7 @@ export default function KdpBookStudioPage() {
               className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white border border-slate-200 text-slate-800 text-sm font-semibold hover:bg-slate-50 transition"
             >
               <Plus className="h-4 w-4" />
-              New Project
+              {t.newProject}
             </button>
             <button
               type="button"
@@ -1696,6 +1740,7 @@ export default function KdpBookStudioPage() {
 
         {section === "dashboard" && (
           <DashboardView
+            locale={locale}
             projectsCount={projects.length}
             approvedCount={approvedCount}
             wrap={wrap}
@@ -1724,13 +1769,63 @@ export default function KdpBookStudioPage() {
 
         {(section === "new-book" || section === "settings") && (
           <section className="bg-white border border-slate-200/80 rounded-2xl p-6 space-y-6 shadow-2xs">
-            <h2 className="text-lg font-semibold flex items-center gap-2">
-              <Settings className="h-5 w-5 text-indigo-600" />
-              Book Settings, Brand Presets &amp; Cloud Sync
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-semibold flex items-center gap-2">
+                  <Settings className="h-5 w-5 text-indigo-600" />
+                  {section === "new-book"
+                    ? t.newBookHeading
+                    : t.settingsHeading}
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {t.autoSaveHint}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {section === "new-book" && (
+                  <button
+                    type="button"
+                    onClick={createNewProject}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-50"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    {t.startBlankBook}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!currentUser) return;
+                    const updated: BookProjectV2 = {
+                      ...activeProject,
+                      status: activeProject.status === "Draft" ? "Needs Review" : activeProject.status,
+                      updatedAt: new Date().toISOString(),
+                    };
+                    setProjects((prev) =>
+                      prev.map((row) => (row.id === updated.id ? updated : row))
+                    );
+                    await saveProjectForUserToDb(currentUser.id, updated);
+                    if (cloudStatus.available) {
+                      const res = await pushProjectMetadataToCloud(currentUser.id, updated);
+                      setBanner(
+                        res.ok
+                          ? { tone: "ok", text: `Saved "${updated.title}" locally & synced to cloud!` }
+                          : { tone: "warn", text: `Saved locally, cloud sync warning: ${res.error}` }
+                      );
+                    } else {
+                      setBanner({ tone: "ok", text: `Saved "${updated.title}"!` });
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 shadow-xs"
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  {t.saveBook}
+                </button>
+              </div>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <label className="space-y-1 sm:col-span-2">
-                <span className="text-xs font-medium text-slate-600">Title</span>
+                <span className="text-xs font-medium text-slate-600">{t.labelTitle}</span>
                 <input
                   value={activeProject.title}
                   onChange={(e) =>
@@ -1741,7 +1836,7 @@ export default function KdpBookStudioPage() {
               </label>
               <label className="space-y-1 sm:col-span-2">
                 <span className="text-xs font-medium text-slate-600">
-                  Subtitle
+                  {t.labelSubtitle}
                 </span>
                 <input
                   value={activeProject.subtitle}
@@ -1753,7 +1848,7 @@ export default function KdpBookStudioPage() {
               </label>
               <label className="space-y-1">
                 <span className="text-xs font-medium text-slate-600">
-                  Author Name
+                  {t.labelAuthor}
                 </span>
                 <input
                   value={activeProject.author}
@@ -1765,7 +1860,7 @@ export default function KdpBookStudioPage() {
               </label>
               <label className="space-y-1">
                 <span className="text-xs font-medium text-slate-600">
-                  Imprint / Publisher Name
+                  {t.labelImprint}
                 </span>
                 <input
                   value={activeProject.matter.imprintName}
@@ -1781,7 +1876,7 @@ export default function KdpBookStudioPage() {
               </label>
               <label className="space-y-1">
                 <span className="text-xs font-medium text-slate-600">
-                  Trim Preset
+                  {t.labelTrim}
                 </span>
                 <select
                   value={`${activeProject.trimWidthIn}x${activeProject.trimHeightIn}`}
@@ -1807,7 +1902,7 @@ export default function KdpBookStudioPage() {
               </label>
               <label className="space-y-1">
                 <span className="text-xs font-medium text-slate-600">
-                  Paper Stock
+                  {t.labelPaper}
                 </span>
                 <select
                   value={activeProject.paperStock}
@@ -1827,7 +1922,7 @@ export default function KdpBookStudioPage() {
               </label>
               <label className="space-y-1">
                 <span className="text-xs font-medium text-slate-600">
-                  Book Format
+                  {t.labelFormat}
                 </span>
                 <select
                   value={activeProject.bookFormat}
@@ -1843,9 +1938,41 @@ export default function KdpBookStudioPage() {
                   <option value="hardcover">Hardcover (Case-Wrap, 75p+ min)</option>
                 </select>
               </label>
+              <div className="grid grid-cols-3 gap-2">
+                <label className="space-y-1 col-span-2">
+                  <span className="text-xs font-medium text-slate-600">
+                    {t.labelSeries}
+                  </span>
+                  <input
+                    value={activeProject.seriesName}
+                    placeholder="e.g. Little Artists"
+                    onChange={(e) =>
+                      updateProject((p) => ({ ...p, seriesName: e.target.value }))
+                    }
+                    className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-xs font-medium text-slate-600">
+                    {t.labelVolume}
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={activeProject.volumeNumber}
+                    onChange={(e) =>
+                      updateProject((p) => ({
+                        ...p,
+                        volumeNumber: Math.max(1, Number(e.target.value) || 1),
+                      }))
+                    }
+                    className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm"
+                  />
+                </label>
+              </div>
               <label className="space-y-1 sm:col-span-2">
                 <span className="text-xs font-medium text-slate-600">
-                  AI Disclosure Notes (for KDP Upload Sheet &amp; manifest.json)
+                  {t.labelAiDisclosure}
                 </span>
                 <textarea
                   rows={2}
