@@ -5,11 +5,25 @@ import { createClient, isSupabaseConfigured } from "./supabase/client";
 const MISSING_CONFIG_ERROR =
   "Supabase is not configured. Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY to .env.local and restart the dev server.";
 
+export type OAuthProvider = "google" | "github" | "apple";
+
 export interface StudioUser {
   id: string;
   name: string;
   email: string;
   emailConfirmedAt: string | null;
+}
+
+function isUserVerified(user: {
+  email_confirmed_at?: string | null;
+  app_metadata?: Record<string, unknown>;
+}): boolean {
+  if (user.email_confirmed_at) return true;
+  const provider =
+    typeof user.app_metadata?.provider === "string"
+      ? user.app_metadata.provider
+      : "email";
+  return provider !== "email";
 }
 
 function mapUser(user: {
@@ -38,7 +52,7 @@ export async function getVerifiedSupabaseUser(): Promise<StudioUser | null> {
     data: { user },
     error,
   } = await supabase.auth.getUser();
-  if (error || !user || !user.email_confirmed_at) return null;
+  if (error || !user || !isUserVerified(user)) return null;
   return mapUser(user);
 }
 
@@ -128,4 +142,56 @@ export async function signOutSupabaseUser(): Promise<void> {
   if (!isSupabaseConfigured()) return;
   const supabase = createClient();
   await supabase.auth.signOut();
+}
+
+export async function requestSupabasePasswordReset(
+  email: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!isSupabaseConfigured()) {
+    return { ok: false, error: MISSING_CONFIG_ERROR };
+  }
+  const supabase = createClient();
+  const { error } = await supabase.auth.resetPasswordForEmail(
+    email.trim().toLowerCase(),
+    {
+      redirectTo: `${window.location.origin}/auth/callback?type=recovery&next=/reset-password`,
+    }
+  );
+  if (error) return { ok: false, error: error.message };
+  return { ok: true };
+}
+
+export async function updateSupabasePassword(
+  newPassword: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!isSupabaseConfigured()) {
+    return { ok: false, error: MISSING_CONFIG_ERROR };
+  }
+  if (newPassword.length < 6) {
+    return { ok: false, error: "Password must be at least 6 characters." };
+  }
+  const supabase = createClient();
+  const { error } = await supabase.auth.updateUser({ password: newPassword });
+  if (error) return { ok: false, error: error.message };
+  return { ok: true };
+}
+
+export async function signInWithSupabaseOAuth(
+  provider: OAuthProvider
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!isSupabaseConfigured()) {
+    return { ok: false, error: MISSING_CONFIG_ERROR };
+  }
+  const supabase = createClient();
+  const { error } = await supabase.auth.signInWithOAuth({
+    provider,
+    options: {
+      redirectTo: `${window.location.origin}/auth/callback`,
+      ...(provider === "google"
+        ? { queryParams: { access_type: "offline", prompt: "select_account" } }
+        : {}),
+    },
+  });
+  if (error) return { ok: false, error: error.message };
+  return { ok: true };
 }

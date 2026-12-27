@@ -93,10 +93,13 @@ import {
 } from "./lib/studio-db";
 import {
   getVerifiedSupabaseUser,
+  requestSupabasePasswordReset,
   resendSupabaseSignupEmail,
   signInWithSupabaseEmail,
+  signInWithSupabaseOAuth,
   signOutSupabaseUser,
   signUpWithSupabaseEmail,
+  type OAuthProvider,
   type StudioUser,
 } from "./lib/studio-supabase-auth";
 import {
@@ -215,7 +218,7 @@ function makeStarterProject(
 export default function KdpBookStudioPage() {
   const [authReady, setAuthReady] = useState(false);
   const [currentUser, setCurrentUser] = useState<StudioUser | null>(null);
-  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [authMode, setAuthMode] = useState<"login" | "register" | "forgot">("login");
   const [authName, setAuthName] = useState("");
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
@@ -277,6 +280,13 @@ export default function KdpBookStudioPage() {
 
   useEffect(() => {
     let active = true;
+    // Catch Supabase implicit-flow recovery links landing on /#access_token=...&type=recovery
+    if (window.location.hash.includes("type=recovery")) {
+      window.location.replace(`/reset-password${window.location.hash}`);
+      return () => {
+        active = false;
+      };
+    }
     const params = new URLSearchParams(window.location.search);
     const urlAuthError = params.get("authError");
     const configured = isSupabaseConfigured();
@@ -317,19 +327,30 @@ export default function KdpBookStudioPage() {
     const supabase = createClient();
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "PASSWORD_RECOVERY") {
+        window.location.replace("/reset-password");
+        return;
+      }
       const user = session?.user;
       if (!active) return;
-      if (user && user.email_confirmed_at) {
+      const provider =
+        typeof user?.app_metadata?.provider === "string"
+          ? user.app_metadata.provider
+          : "email";
+      const verified = Boolean(user && (user.email_confirmed_at || provider !== "email"));
+      if (user && verified) {
         const metaName =
           typeof user.user_metadata?.full_name === "string"
             ? user.user_metadata.full_name
-            : "";
+            : typeof user.user_metadata?.name === "string"
+              ? user.user_metadata.name
+              : "";
         setCurrentUser({
           id: user.id,
           name: metaName.trim() || user.email?.split("@")[0] || "Creator",
           email: user.email ?? "",
-          emailConfirmedAt: user.email_confirmed_at,
+          emailConfirmedAt: user.email_confirmed_at ?? null,
         });
         setPendingVerifyEmail(null);
         setAuthInfo(null);
@@ -409,6 +430,21 @@ export default function KdpBookStudioPage() {
     setAuthInfo(null);
     setAuthBusy(true);
     try {
+      if (authMode === "forgot") {
+        if (!authEmail.trim()) {
+          setAuthError("Enter your email address first.");
+          return;
+        }
+        const res = await requestSupabasePasswordReset(authEmail);
+        if (!res.ok) {
+          setAuthError(res.error);
+          return;
+        }
+        setAuthInfo(
+          `Password reset link sent to ${authEmail.trim().toLowerCase()}. Check your inbox (and spam folder).`
+        );
+        return;
+      }
       if (authMode === "register") {
         const res = await signUpWithSupabaseEmail({
           name: authName,
@@ -478,6 +514,22 @@ export default function KdpBookStudioPage() {
     setShowProjectSwitcher(false);
     setSelectedIds([]);
     setBanner(null);
+  }
+
+  async function handleOAuthSignIn(provider: OAuthProvider) {
+    setAuthError(null);
+    setAuthInfo(null);
+    setAuthBusy(true);
+    try {
+      const res = await signInWithSupabaseOAuth(provider);
+      if (!res.ok) {
+        setAuthError(res.error);
+        setAuthBusy(false);
+      }
+    } catch {
+      setAuthError(`Could not start ${provider} sign-in.`);
+      setAuthBusy(false);
+    }
   }
 
   const activeProject = useMemo(
@@ -1142,6 +1194,7 @@ export default function KdpBookStudioPage() {
         authBusy={authBusy}
         onSubmit={(e) => void handleAuthSubmit(e)}
         onResendVerification={() => void handleResendVerification()}
+        onOAuthSignIn={(provider) => void handleOAuthSignIn(provider)}
       />
     );
   }
