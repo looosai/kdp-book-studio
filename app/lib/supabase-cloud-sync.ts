@@ -1,5 +1,5 @@
 import { createClient, isSupabaseConfigured } from "./supabase/client";
-import { normalizeProject, type BookProjectV2 } from "./studio-types";
+import { normalizeProject, type BookAsset, type BookProjectV2 } from "./studio-types";
 
 export interface CloudSyncStatus {
   available: boolean;
@@ -35,6 +35,176 @@ export async function checkCloudSyncReady(): Promise<CloudSyncStatus> {
   }
 }
 
+function dataUrlToBlob(dataUrl: string): Blob {
+  const commaIdx = dataUrl.indexOf(",");
+  const header = commaIdx >= 0 ? dataUrl.slice(0, commaIdx) : "data:image/png;base64";
+  const mimeMatch = header.match(/data:([^;]+)/);
+  const mime = mimeMatch ? mimeMatch[1] : "image/png";
+  const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("Blob read failed"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function makeAssetStoragePath(userId: string, projectId: string, asset: BookAsset): string {
+  const ext = asset.mimeType === "image/png" ? "png" : "jpg";
+  const safeId = asset.id.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
+  const safeProj = projectId.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 60);
+  return `${userId}/images/${safeProj}/${safeId}.${ext}`;
+}
+
+function stripAssetData(asset: BookAsset): BookAsset {
+  return {
+    ...asset,
+    dataUrl: "",
+  };
+}
+
+/**
+ * Uploads any project illustrations & covers not yet in `kdp-assets` and returns
+ * the updated project annotated with `storagePath` for cross-device hydration.
+ */
+export async function syncProjectFullToCloud(
+  userId: string,
+  project: BookProjectV2,
+  onProgress?: (done: number, total: number, label: string) => void
+): Promise<{ ok: boolean; project: BookProjectV2; uploadedCount: number; error?: string }> {
+  if (!isSupabaseConfigured()) {
+    return { ok: false, project, uploadedCount: 0, error: "Supabase not configured" };
+  }
+
+  const supabase = createClient();
+  const toUpload: { asset: BookAsset; path: string }[] = [];
+
+  for (const p of project.pages) {
+    if (p.dataUrl && !p.storagePath) {
+      toUpload.push({ asset: p, path: makeAssetStoragePath(userId, project.id, p) });
+    }
+  }
+  if (project.frontCover?.dataUrl && !project.frontCover.storagePath) {
+    toUpload.push({
+      asset: project.frontCover,
+      path: makeAssetStoragePath(userId, project.id, project.frontCover),
+    });
+  }
+  if (project.backCover?.dataUrl && !project.backCover.storagePath) {
+    toUpload.push({
+      asset: project.backCover,
+      path: makeAssetStoragePath(userId, project.id, project.backCover),
+    });
+  }
+
+  const pathById = new Map<string, string>();
+  let uploadedCount = 0;
+
+  for (let i = 0; i < toUpload.length; i += 1) {
+    const item = toUpload[i];
+    onProgress?.(i + 1, Math.max(1, toUpload.length + 1), `Uploading image ${i + 1}/${toUpload.length}...`);
+    try {
+      const blob = dataUrlToBlob(item.asset.dataUrl);
+      const { error } = await supabase.storage
+        .from("kdp-assets")
+        .upload(item.path, blob, { upsert: true, contentType: item.asset.mimeType });
+      if (!error) {
+        pathById.set(item.asset.id, item.path);
+        uploadedCount += 1;
+      }
+    } catch {
+      // Continue syncing remaining images
+    }
+  }
+
+  const updatedProject: BookProjectV2 = {
+    ...project,
+    pages: project.pages.map((p) =>
+      pathById.has(p.id) ? { ...p, storagePath: pathById.get(p.id) } : p
+    ),
+    frontCover:
+      project.frontCover && pathById.has(project.frontCover.id)
+        ? { ...project.frontCover, storagePath: pathById.get(project.frontCover.id) }
+        : project.frontCover,
+    backCover:
+      project.backCover && pathById.has(project.backCover.id)
+        ? { ...project.backCover, storagePath: pathById.get(project.backCover.id) }
+        : project.backCover,
+  };
+
+  onProgress?.(toUpload.length + 1, toUpload.length + 1, "Saving project metadata...");
+  const metaRes = await pushProjectMetadataToCloud(userId, updatedProject);
+  if (!metaRes.ok) {
+    return { ok: false, project: updatedProject, uploadedCount, error: metaRes.error };
+  }
+  return { ok: true, project: updatedProject, uploadedCount };
+}
+
+/**
+ * Downloads any cloud-referenced illustrations/covers missing local `dataUrl`
+ * (e.g., when opening a desktop-created book on a phone).
+ */
+export async function hydrateProjectImagesFromCloud(
+  project: BookProjectV2,
+  onProgress?: (done: number, total: number, label: string) => void
+): Promise<BookProjectV2> {
+  if (!isSupabaseConfigured()) return project;
+  const supabase = createClient();
+
+  const missing: BookAsset[] = [];
+  for (const p of project.pages) {
+    if (!p.dataUrl && p.storagePath) missing.push(p);
+  }
+  if (project.frontCover && !project.frontCover.dataUrl && project.frontCover.storagePath) {
+    missing.push(project.frontCover);
+  }
+  if (project.backCover && !project.backCover.dataUrl && project.backCover.storagePath) {
+    missing.push(project.backCover);
+  }
+
+  if (missing.length === 0) return project;
+
+  const urlById = new Map<string, string>();
+  for (let i = 0; i < missing.length; i += 1) {
+    const asset = missing[i];
+    onProgress?.(i + 1, missing.length, `Downloading image ${i + 1}/${missing.length}...`);
+    try {
+      const { data, error } = await supabase.storage
+        .from("kdp-assets")
+        .download(asset.storagePath!);
+      if (!error && data) {
+        urlById.set(asset.id, await blobToDataUrl(data));
+      }
+    } catch {
+      // Skip individual failed download
+    }
+  }
+
+  return {
+    ...project,
+    pages: project.pages.map((p) =>
+      urlById.has(p.id) ? { ...p, dataUrl: urlById.get(p.id)! } : p
+    ),
+    frontCover:
+      project.frontCover && urlById.has(project.frontCover.id)
+        ? { ...project.frontCover, dataUrl: urlById.get(project.frontCover.id)! }
+        : project.frontCover,
+    backCover:
+      project.backCover && urlById.has(project.backCover.id)
+        ? { ...project.backCover, dataUrl: urlById.get(project.backCover.id)! }
+        : project.backCover,
+  };
+}
+
 export async function pushProjectMetadataToCloud(
   userId: string,
   project: BookProjectV2
@@ -42,15 +212,14 @@ export async function pushProjectMetadataToCloud(
   if (!isSupabaseConfigured()) return { ok: false, error: "Not configured" };
   try {
     const supabase = createClient();
-    // Store lightweight metadata + structure in Postgres so rows stay fast
-    // even when projects contain 80+ high-res base64 images locally.
+    // Store metadata + Storage paths (never bloated base64!) so Postgres rows stay fast.
     const cloudPayload = {
       ...project,
       pagesCount: project.pages.length,
       approvedCount: project.pages.filter((p) => p.approved).length,
-      pages: [],
-      frontCover: null,
-      backCover: null,
+      pages: project.pages.map(stripAssetData),
+      frontCover: project.frontCover ? stripAssetData(project.frontCover) : null,
+      backCover: project.backCover ? stripAssetData(project.backCover) : null,
       templateOverlayDataUrl: null,
     };
 
@@ -163,7 +332,7 @@ export async function listCloudAssets(userId: string): Promise<CloudAssetItem[]>
     });
     if (error || !Array.isArray(data)) return [];
     return data
-      .filter((item) => item.name && !item.name.endsWith("/"))
+      .filter((item) => item.name && !item.name.endsWith("/") && item.name !== "images")
       .map((item) => ({
         name: item.name,
         sizeBytes: Number((item.metadata as { size?: number } | null)?.size || 0),

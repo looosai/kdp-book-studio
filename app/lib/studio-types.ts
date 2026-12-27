@@ -36,6 +36,7 @@ export interface BookAsset {
   id: string;
   name: string;
   dataUrl: string;
+  storagePath?: string;
   mimeType: "image/png" | "image/jpeg";
   widthPx: number;
   heightPx: number;

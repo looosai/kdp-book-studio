@@ -133,7 +133,10 @@ import {
   buildShareableProofHtmlBlob,
   checkCloudSyncReady,
   deleteProjectFromCloud,
+  hydrateProjectImagesFromCloud,
+  pullCloudProjects,
   pushProjectMetadataToCloud,
+  syncProjectFullToCloud,
   uploadCloudAsset,
   type CloudSyncStatus,
 } from "./lib/supabase-cloud-sync";
@@ -377,28 +380,55 @@ export default function KdpBookStudioPage() {
     if (!currentUser) return;
     const now = new Date().toISOString();
     let cancelled = false;
-    loadProjectsForUserFromDb(currentUser.id).then((rows) => {
+
+    async function loadUserWorkspace() {
+      const localRows = await loadProjectsForUserFromDb(currentUser!.id);
+      const status = await checkCloudSyncReady();
       if (cancelled) return;
-      if (rows.length > 0) {
-        setProjects(rows);
-        setActiveId(rows[0].id);
+      setCloudStatus(status);
+
+      let merged = [...localRows];
+      if (status.available) {
+        const cloudRows = await pullCloudProjects(currentUser!.id);
+        if (cancelled) return;
+        const localById = new Map(localRows.map((p) => [p.id, p]));
+        for (const cp of cloudRows) {
+          const existing = localById.get(cp.id);
+          // Pull cloud project if missing locally, or newer & has cloud image references
+          const cloudHasImages =
+            cp.pages.some((p) => Boolean(p.storagePath)) ||
+            Boolean(cp.frontCover?.storagePath) ||
+            Boolean(cp.backCover?.storagePath);
+          if (!existing || (cp.updatedAt > existing.updatedAt && cloudHasImages)) {
+            const hydrated = await hydrateProjectImagesFromCloud(cp);
+            if (cancelled) return;
+            localById.set(hydrated.id, hydrated);
+            void saveProjectForUserToDb(currentUser!.id, hydrated);
+          }
+        }
+        merged = Array.from(localById.values()).sort((a, b) =>
+          (b.updatedAt || "").localeCompare(a.updatedAt || "")
+        );
+      }
+
+      if (merged.length > 0) {
+        setProjects(merged);
+        setActiveId(merged[0].id);
       } else {
         const starter = makeStarterProject(
-          currentUser.name,
-          `proj-${currentUser.id}`,
+          currentUser!.name,
+          `proj-${currentUser!.id}`,
           now
         );
         setProjects([starter]);
         setActiveId(starter.id);
-        void saveProjectForUserToDb(currentUser.id, starter);
+        void saveProjectForUserToDb(currentUser!.id, starter);
       }
       setSelectedIds([]);
       setSection("dashboard");
-    });
+    }
 
-    checkCloudSyncReady().then((status) => {
-      if (!cancelled) setCloudStatus(status);
-    });
+    void loadUserWorkspace();
 
     return () => {
       cancelled = true;
@@ -1133,11 +1163,35 @@ export default function KdpBookStudioPage() {
       setBanner({ tone: "warn", text: status.message });
       return;
     }
-    const res = await pushProjectMetadataToCloud(currentUser.id, activeProject);
-    if (res.ok) {
-      setBanner({ tone: "ok", text: "Synced project metadata to Supabase!" });
-    } else {
-      setBanner({ tone: "warn", text: res.error || "Sync failed." });
+    setBusyLabel("Syncing book & images to Supabase...");
+    setExportProgress(5);
+    try {
+      const res = await syncProjectFullToCloud(
+        currentUser.id,
+        activeProject,
+        (done, total, label) => {
+          setBusyLabel(label);
+          setExportProgress(Math.round((done / Math.max(1, total)) * 100));
+        }
+      );
+      if (res.ok) {
+        setProjects((prev) =>
+          prev.map((row) => (row.id === res.project.id ? res.project : row))
+        );
+        void saveProjectForUserToDb(currentUser.id, res.project);
+        setBanner({
+          tone: "ok",
+          text:
+            res.uploadedCount > 0
+              ? `Synced book & uploaded ${res.uploadedCount} new image(s) to cloud!`
+              : "Book metadata & images are fully synced across devices!",
+        });
+      } else {
+        setBanner({ tone: "warn", text: res.error || "Sync failed." });
+      }
+    } finally {
+      setBusyLabel("");
+      setExportProgress(0);
     }
   }
 

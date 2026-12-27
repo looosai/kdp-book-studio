@@ -110,16 +110,14 @@ export function BrandPresetsPanel({
           {cloudStatus.message}
         </div>
         <p className="text-[11px] text-slate-500 leading-relaxed">
-          Projects always save immediately in local IndexedDB. To sync book metadata across devices, run{" "}
-          <code className="bg-white border px-1 rounded">supabase/schema.sql</code>{" "}
-          in your Supabase SQL Editor.
+          Syncs book settings, illustrations, and covers privately to Supabase Storage (<code className="bg-white border px-1 rounded">kdp-assets</code>) so your books open identically on desktop and phone.
         </p>
         <button
           type="button"
           onClick={onSyncNow}
           className="px-3.5 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800"
         >
-          Check &amp; Sync Metadata Now
+          Sync Book + Images to Cloud
         </button>
       </div>
     </div>
