@@ -104,6 +104,14 @@ export async function analyzeImageDataUrl(dataUrl: string): Promise<{
   let rightTotal = 0;
   let cornerFaintGray = 0;
   let cornerTotal = 0;
+  let topWhite = 0;
+  let bottomWhite = 0;
+  let leftWhite = 0;
+  let rightWhite = 0;
+  let topEdgeTotal = 0;
+  let bottomEdgeTotal = 0;
+  let leftEdgeTotal = 0;
+  let rightEdgeTotal = 0;
 
   if (sctx) {
     sctx.fillStyle = "#ffffff";
@@ -120,11 +128,16 @@ export async function analyzeImageDataUrl(dataUrl: string): Promise<{
       const idx = (y * scanW + x) * 4;
       return d[idx] * 0.299 + d[idx + 1] * 0.587 + d[idx + 2] * 0.114;
     };
+    const isNearWhite = (x: number, y: number) => {
+      const idx = (y * scanW + x) * 4;
+      return d[idx] > 246 && d[idx + 1] > 246 && d[idx + 2] > 246;
+    };
 
     for (let y = 0; y < scanH; y += 1) {
       for (let x = 0; x < scanW; x += 1) {
         const lum = pixelLum(x, y);
         const isDark = lum < 160;
+        const nearW = isNearWhite(x, y);
         if (y < stripY) {
           topTotal += 1;
           if (isDark) topDark += 1;
@@ -141,6 +154,23 @@ export async function analyzeImageDataUrl(dataUrl: string): Promise<{
           rightTotal += 1;
           if (isDark) rightDark += 1;
         }
+        // Outermost 2px edge check for real solid white borders (ignores pastel covers!)
+        if (y < 2) {
+          topEdgeTotal += 1;
+          if (nearW) topWhite += 1;
+        }
+        if (y >= scanH - 2) {
+          bottomEdgeTotal += 1;
+          if (nearW) bottomWhite += 1;
+        }
+        if (x < 2) {
+          leftEdgeTotal += 1;
+          if (nearW) leftWhite += 1;
+        }
+        if (x >= scanW - 2) {
+          rightEdgeTotal += 1;
+          if (nearW) rightWhite += 1;
+        }
         if (x >= cornerX0 && x <= cornerX1 && y >= cornerY0 && y <= cornerY1) {
           cornerTotal += 1;
           // Faint gray AI corner sparkle/watermark signature
@@ -154,6 +184,12 @@ export async function analyzeImageDataUrl(dataUrl: string): Promise<{
   const bottomDarkRatio = bottomTotal ? bottomDark / bottomTotal : 0;
   const leftDarkRatio = leftTotal ? leftDark / leftTotal : 0;
   const rightDarkRatio = rightTotal ? rightDark / rightTotal : 0;
+  const maxEdgeWhite = Math.max(
+    topEdgeTotal ? topWhite / topEdgeTotal : 0,
+    bottomEdgeTotal ? bottomWhite / bottomEdgeTotal : 0,
+    leftEdgeTotal ? leftWhite / leftEdgeTotal : 0,
+    rightEdgeTotal ? rightWhite / rightEdgeTotal : 0
+  );
   const cornerFaintGrayRatio = cornerTotal ? cornerFaintGray / cornerTotal : 0;
   const maxDark = Math.max(topDarkRatio, bottomDarkRatio, leftDarkRatio, rightDarkRatio);
   const minDark = Math.min(topDarkRatio, bottomDarkRatio, leftDarkRatio, rightDarkRatio);
@@ -169,6 +205,7 @@ export async function analyzeImageDataUrl(dataUrl: string): Promise<{
       leftDarkRatio,
       rightDarkRatio,
       hasWhiteBleedEdge: minDark < 0.005,
+      hasSolidWhiteBorder: maxEdgeWhite > 0.96,
       hasCornerMark: cornerFaintGrayRatio > 0.018,
       cornerFaintGrayRatio,
     },
@@ -1435,7 +1472,7 @@ export async function autoRepairCoverAsset(
   let right = srcW - 1;
   while (right > srcW - 1 - maxX && colWhiteRatio(right) > 0.96) right -= 1;
 
-  const trimmedWhiteEdges = top > 2 || left > 2 || srcH - 1 - bottom > 2 || srcW - 1 - right > 2;
+  const trimmedWhiteEdges = top > 0 || left > 0 || srcH - 1 - bottom > 0 || srcW - 1 - right > 0;
   const sx = trimmedWhiteEdges ? Math.min(srcW - 20, left) : 0;
   const sy = trimmedWhiteEdges ? Math.min(srcH - 20, top) : 0;
   const sw = trimmedWhiteEdges ? Math.max(20, right - sx + 1) : srcW;

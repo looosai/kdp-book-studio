@@ -31,6 +31,7 @@ export interface MarginScanResult {
   leftDarkRatio: number;
   rightDarkRatio: number;
   hasWhiteBleedEdge: boolean;
+  hasSolidWhiteBorder?: boolean;
   hasCornerMark?: boolean;
   cornerFaintGrayRatio?: number;
 }
@@ -597,11 +598,11 @@ export function analyzeCoverIssues(project: BookProjectV2): CoverIssue[] {
         detail: `Auto-Fix upscales ${asset.name} cleanly to 300 DPI print size.`,
       });
     }
-    if (asset.marginScan?.hasWhiteBleedEdge) {
+    if (asset.marginScan?.hasSolidWhiteBorder) {
       issues.push({
         id: `white-edge-${id}`,
         severity: "fixable",
-        label: `${label} may have thin white outer border`,
+        label: `${label} has a thin white outer border`,
         detail: `Auto-Fix trims accidental pure-white outer edges so bleed reaches the cut line.`,
       });
     }

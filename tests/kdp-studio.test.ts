@@ -362,19 +362,35 @@ describe("Compliance Scanner, Keywords, Duplicates & Score", () => {
           leftDarkRatio: 0,
           rightDarkRatio: 0,
           hasWhiteBleedEdge: true,
+          hasSolidWhiteBorder: true,
         },
       },
-      backCover: null,
+      backCover: {
+        ...makeAsset("b1", "pastel-back.png", "b1"),
+        widthPx: 2588,
+        heightPx: 3375,
+        marginScan: {
+          hasSafeMarginIntrusion: false,
+          topDarkRatio: 0,
+          bottomDarkRatio: 0,
+          leftDarkRatio: 0,
+          rightDarkRatio: 0,
+          // Soft pastel cover has no dark pixels (<160) but NO solid white border
+          hasWhiteBleedEdge: true,
+          hasSolidWhiteBorder: false,
+        },
+      },
       pages: Array.from({ length: 10 }, (_, i) => makeAsset(`p${i}`, `p${i}.png`, `h${i}`)),
     });
     const issues = analyzeCoverIssues(p);
     const ids = issues.map((i) => i.id);
-    expect(ids).toContain("missing-back");
+    expect(ids).not.toContain("missing-back");
     expect(ids).toContain("contain-fit");
     expect(ids).toContain("thin-spine-text");
     expect(ids).toContain("default-spine-color");
     expect(ids).toContain("low-dpi-front");
     expect(ids).toContain("white-edge-low-dpi-front");
+    expect(ids).not.toContain("white-edge-low-dpi-back");
     expect(ids).toContain("placeholder-author");
     expect(ids).toContain("count-mismatch");
   });
