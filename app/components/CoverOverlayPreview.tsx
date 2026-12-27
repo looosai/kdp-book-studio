@@ -49,14 +49,25 @@ export function CoverOverlayPreview({
 
     return (
       <div className="pointer-events-none absolute inset-0 flex flex-col p-3">
+        {project.coverText.textBackdrop && (
+          <div
+            className={`absolute inset-x-0 ${
+              project.coverText.titlePosition === "bottom"
+                ? "bottom-0 h-1/2 bg-gradient-to-t"
+                : project.coverText.titlePosition === "center"
+                  ? "inset-y-[22%] bg-slate-950/35"
+                  : "top-0 h-1/2 bg-gradient-to-b"
+            } from-slate-950/55 via-slate-950/25 to-transparent`}
+          />
+        )}
         {project.coverText.ageBadge.trim() && (
           <span
-            className={`absolute ${badgePos} px-2 py-0.5 rounded bg-amber-400 text-slate-950 text-[8px] font-extrabold uppercase tracking-wide shadow`}
+            className={`absolute z-10 ${badgePos} px-2 py-0.5 rounded bg-amber-400 text-slate-950 text-[8px] font-extrabold uppercase tracking-wide shadow`}
           >
             {project.coverText.ageBadge}
           </span>
         )}
-        <div className={`flex-1 flex flex-col items-center text-center ${posClass}`}>
+        <div className={`relative z-10 flex-1 flex flex-col items-center text-center ${posClass}`}>
           {project.coverText.showTitle && (
             <div
               style={{
@@ -102,13 +113,16 @@ export function CoverOverlayPreview({
 
   return (
     <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-start p-4 text-center">
+      {project.coverText.enabled && project.coverText.textBackdrop && project.coverText.backBlurb.trim() && (
+        <div className="absolute inset-x-0 top-0 h-[44%] bg-gradient-to-b from-slate-950/55 via-slate-950/25 to-transparent" />
+      )}
       {project.coverText.enabled && project.coverText.backBlurb.trim() && (
         <p
           style={{
             color: project.coverText.textColorHex,
             textShadow: "0 1px 3px rgba(0,0,0,0.45)",
           }}
-          className="text-[8px] leading-snug max-w-[90%] mt-2"
+          className="relative z-10 text-[8px] leading-snug max-w-[90%] mt-2"
         >
           {project.coverText.backBlurb}
         </p>

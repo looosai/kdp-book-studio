@@ -491,13 +491,16 @@ export async function export3DMockupPngBlob(
   if (project.frontCover) {
     try {
       const img = await loadHtmlImage(project.frontCover.dataUrl);
-      const scale = Math.max(frontW / img.naturalWidth, bookH / img.naturalHeight);
-      const drawW = img.naturalWidth * scale;
-      const drawH = img.naturalHeight * scale;
+      const baseScale = Math.max(frontW / img.naturalWidth, bookH / img.naturalHeight);
+      const zoom = Math.max(0.5, Math.min(3, project.frontTransform?.scale || 1));
+      const drawW = img.naturalWidth * baseScale * zoom;
+      const drawH = img.naturalHeight * baseScale * zoom;
+      const dx = ((project.frontTransform?.offsetX || 0) / 100) * frontW;
+      const dy = ((project.frontTransform?.offsetY || 0) / 100) * bookH;
       ctx.beginPath();
       ctx.rect(0, 0, frontW, bookH);
       ctx.clip();
-      ctx.drawImage(img, (frontW - drawW) / 2, (bookH - drawH) / 2, drawW, drawH);
+      ctx.drawImage(img, (frontW - drawW) / 2 + dx, (bookH - drawH) / 2 + dy, drawW, drawH);
     } catch {
       ctx.fillStyle = "#e2e8f0";
       ctx.fillRect(0, 0, frontW, bookH);
@@ -512,6 +515,47 @@ export async function export3DMockupPngBlob(
     ctx.font = "bold 40px sans-serif";
     ctx.textAlign = "center";
     ctx.fillText(project.title.slice(0, 28), frontW / 2, bookH / 2);
+  }
+
+  // Optional baked cover typography preview on 3D mockup PNG
+  if (project.coverText?.enabled) {
+    if (project.coverText.textBackdrop) {
+      const scrim = ctx.createLinearGradient(0, 0, 0, bookH * 0.45);
+      scrim.addColorStop(0, "rgba(15, 23, 42, 0.52)");
+      scrim.addColorStop(1, "rgba(15, 23, 42, 0)");
+      ctx.fillStyle = scrim;
+      ctx.fillRect(0, 0, frontW, bookH * 0.45);
+    }
+    ctx.textAlign = "center";
+    if (project.coverText.showTitle && project.title.trim()) {
+      const tScale = Math.max(0.7, Math.min(1.4, project.coverText.titleScale || 1));
+      ctx.fillStyle = project.coverText.textColorHex || "#ffffff";
+      ctx.shadowColor = "rgba(0,0,0,0.45)";
+      ctx.shadowBlur = 10;
+      ctx.font = `bold ${Math.round(38 * tScale)}px sans-serif`;
+      const ty =
+        project.coverText.titlePosition === "center"
+          ? bookH * 0.48
+          : project.coverText.titlePosition === "bottom"
+            ? bookH * 0.72
+            : bookH * 0.2;
+      drawCanvasTextWrap(ctx, project.title, frontW / 2, ty, frontW * 0.84, Math.round(46 * tScale), 3);
+      ctx.shadowBlur = 0;
+    }
+    if (project.coverText.ageBadge.trim()) {
+      const badge = project.coverText.ageBadge.trim().toUpperCase().slice(0, 16);
+      ctx.font = "bold 18px sans-serif";
+      const bw = ctx.measureText(badge).width + 32;
+      const bh = 38;
+      const bx = project.coverText.badgeCorner === "top-left" ? 28 : frontW - bw - 28;
+      const by = project.coverText.badgeCorner === "bottom-right" ? bookH - bh - 28 : 28;
+      ctx.fillStyle = "#fbbf24";
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.fillStyle = "#0f172a";
+      ctx.textBaseline = "middle";
+      ctx.fillText(badge, bx + bw / 2, by + bh / 2);
+      ctx.textBaseline = "alphabetic";
+    }
   }
 
   // Gloss & spine crease highlight
@@ -835,8 +879,75 @@ export interface AutoRepairOptions {
   upscaleIfLowRes?: boolean;
   thickenLines?: boolean;
   stripOuterBorder?: boolean;
+  trimInnerWhitespace?: boolean;
   normalizeToTargetFrame?: boolean;
   uniformBorderStyle?: BorderFrameStyle;
+}
+
+/**
+ * Tightly crops excess outer whitespace around line-art so illustrations with
+ * tall empty sky (e.g. underwater scenes) sit optically centered inside a uniform border.
+ */
+function trimArtworkWhitespace(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  sw: number,
+  sh: number
+): { sx: number; sy: number; sw: number; sh: number } {
+  const data = ctx.getImageData(sx, sy, sw, sh).data;
+  const step = Math.max(1, Math.floor(Math.min(sw, sh) / 360));
+  const isInk = (x: number, y: number) => {
+    const idx = (y * sw + x) * 4;
+    return data[idx] * 0.299 + data[idx + 1] * 0.587 + data[idx + 2] * 0.114 < 195;
+  };
+
+  let minX = sw;
+  let maxX = -1;
+  let minY = sh;
+  let maxY = -1;
+
+  for (let y = 0; y < sh; y += step) {
+    let inkHits = 0;
+    let firstX = -1;
+    let lastX = -1;
+    for (let x = 0; x < sw; x += step) {
+      if (isInk(x, y)) {
+        inkHits += 1;
+        if (firstX < 0) firstX = x;
+        lastX = x;
+      }
+    }
+    if (inkHits >= 2) {
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      if (firstX < minX) minX = firstX;
+      if (lastX > maxX) maxX = lastX;
+    }
+  }
+
+  if (maxX <= minX || maxY <= minY) {
+    return { sx, sy, sw, sh };
+  }
+  const foundW = maxX - minX;
+  const foundH = maxY - minY;
+  // Guard against over-cropping sparse or minimalist pages
+  if (foundW < sw * 0.15 || foundH < sh * 0.15) {
+    return { sx, sy, sw, sh };
+  }
+
+  const padX = Math.round(Math.min(sw, sh) * 0.015);
+  const padY = Math.round(Math.min(sw, sh) * 0.015);
+  const nextX = Math.max(0, minX - padX);
+  const nextY = Math.max(0, minY - padY);
+  const nextR = Math.min(sw, maxX + padX);
+  const nextB = Math.min(sh, maxY + padY);
+  return {
+    sx: sx + nextX,
+    sy: sy + nextY,
+    sw: Math.max(10, nextR - nextX),
+    sh: Math.max(10, nextB - nextY),
+  };
 }
 
 /**
@@ -959,6 +1070,7 @@ export async function autoRepairBookAsset(
     upscaleIfLowRes = true,
     thickenLines = false,
     stripOuterBorder = false,
+    trimInnerWhitespace = false,
     normalizeToTargetFrame = false,
     uniformBorderStyle = "none",
   } = opts;
@@ -986,6 +1098,13 @@ export async function autoRepairBookAsset(
       sy = crop.sy;
       sw = crop.sw;
       sh = crop.sh;
+    }
+    if (trimInnerWhitespace) {
+      const tight = trimArtworkWhitespace(sctx, sx, sy, sw, sh);
+      sx = tight.sx;
+      sy = tight.sy;
+      sw = tight.sw;
+      sh = tight.sh;
     }
   }
 
@@ -1124,4 +1243,248 @@ export async function parseProjectBundleFile(
     id: `proj-imp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     updatedAt: new Date().toISOString(),
   });
+}
+
+function rgbTupleToHex(r: number, g: number, b: number): string {
+  const h = (n: number) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0");
+  return `#${h(r)}${h(g)}${h(b)}`;
+}
+
+function lightenColor(hex: string, mix: number): string {
+  const clean = hex.replace("#", "");
+  if (clean.length !== 6) return "#f1f5f9";
+  const r = Number.parseInt(clean.slice(0, 2), 16);
+  const g = Number.parseInt(clean.slice(2, 4), 16);
+  const b = Number.parseInt(clean.slice(4, 6), 16);
+  if ([r, g, b].some(Number.isNaN)) return "#f1f5f9";
+  return rgbTupleToHex(
+    r + (255 - r) * mix,
+    g + (255 - g) * mix,
+    b + (255 - b) * mix
+  );
+}
+
+/**
+ * Generates a clean, watermark-free 300 DPI matching back cover sampled from
+ * the front cover's top & bottom palette with subtle decorative bokeh and sparkle accents.
+ */
+export async function generateMatchingBackCoverAsset(
+  project: BookProjectV2
+): Promise<BookAsset> {
+  const bleedIn = project.bookFormat === "hardcover" ? 0.591 : Math.max(0.125, project.bleedIn || 0.125);
+  const w = Math.min(2800, Math.round((project.trimWidthIn + bleedIn) * 300));
+  const h = Math.min(3600, Math.round((project.trimHeightIn + bleedIn * 2) * 300));
+
+  let topHex = "#e0f2fe";
+  let midHex = "#fef3c7";
+  let botHex = "#dcfce7";
+
+  if (project.frontCover) {
+    try {
+      const img = await loadHtmlImage(project.frontCover.dataUrl);
+      const s = document.createElement("canvas");
+      s.width = 24;
+      s.height = 24;
+      const sctx = s.getContext("2d");
+      if (sctx) {
+        sctx.drawImage(img, 0, 0, 24, 24);
+        const avgBand = (y0: number, y1: number) => {
+          const d = sctx.getImageData(0, y0, 24, Math.max(1, y1 - y0)).data;
+          let r = 0;
+          let g = 0;
+          let b = 0;
+          let n = 0;
+          for (let i = 0; i < d.length; i += 4) {
+            r += d[i];
+            g += d[i + 1];
+            b += d[i + 2];
+            n += 1;
+          }
+          return n ? rgbTupleToHex(r / n, g / n, b / n) : "#e2e8f0";
+        };
+        topHex = lightenColor(avgBand(0, 6), 0.35);
+        midHex = lightenColor(avgBand(9, 15), 0.45);
+        botHex = lightenColor(avgBand(18, 24), 0.25);
+      }
+    } catch {
+      // Fallback pastel gradient already initialized
+    }
+  }
+
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas context unavailable.");
+
+  const grad = ctx.createLinearGradient(0, 0, w * 0.25, h);
+  grad.addColorStop(0, topHex);
+  grad.addColorStop(0.55, midHex);
+  grad.addColorStop(1, botHex);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle decorative translucent orbs for studio polish
+  const orbs = [
+    { x: 0.16, y: 0.14, r: 0.14, a: 0.22 },
+    { x: 0.82, y: 0.22, r: 0.18, a: 0.2 },
+    { x: 0.24, y: 0.72, r: 0.2, a: 0.18 },
+    { x: 0.78, y: 0.86, r: 0.16, a: 0.2 },
+  ];
+  for (const orb of orbs) {
+    ctx.fillStyle = `rgba(255, 255, 255, ${orb.a})`;
+    ctx.beginPath();
+    ctx.arc(w * orb.x, h * orb.y, Math.min(w, h) * orb.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Gentle corner border accent inside safe area
+  const pad = Math.round(Math.min(w, h) * 0.055);
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.65)";
+  ctx.lineWidth = Math.max(4, Math.round(Math.min(w, h) * 0.003));
+  ctx.strokeRect(pad, pad, w - pad * 2, h - pad * 2);
+
+  // Soft diamond sparkles away from barcode zone
+  const stars = [
+    [0.14, 0.12],
+    [0.86, 0.1],
+    [0.12, 0.52],
+    [0.88, 0.44],
+    [0.2, 0.88],
+  ];
+  ctx.fillStyle = "rgba(255, 255, 255, 0.72)";
+  for (const [sx, sy] of stars) {
+    const cx = w * sx;
+    const cy = h * sy;
+    const sr = Math.round(Math.min(w, h) * 0.015);
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - sr);
+    ctx.quadraticCurveTo(cx, cy, cx + sr, cy);
+    ctx.quadraticCurveTo(cx, cy, cx, cy + sr);
+    ctx.quadraticCurveTo(cx, cy, cx - sr, cy);
+    ctx.quadraticCurveTo(cx, cy, cx, cy - sr);
+    ctx.fill();
+  }
+
+  const dataUrl = canvas.toDataURL("image/png");
+  return dataUrlToBookAsset(dataUrl, "matching-back-cover.png", "image/png");
+}
+
+/**
+ * Repairs common KDP full-bleed cover defects on a colored front or back cover:
+ * - Trims accidental pure/near-white outer letterbox strips (up to 6% per edge)
+ * - Upscales low-resolution covers cleanly toward 300 DPI print dimensions
+ */
+export async function autoRepairCoverAsset(
+  asset: BookAsset,
+  targetWidthPx: number,
+  targetHeightPx: number
+): Promise<{
+  asset: BookAsset;
+  trimmedWhiteEdges: boolean;
+  upscaled: boolean;
+}> {
+  const img = await loadHtmlImage(asset.dataUrl);
+  const srcW = img.naturalWidth || 1000;
+  const srcH = img.naturalHeight || 1300;
+
+  const src = document.createElement("canvas");
+  src.width = srcW;
+  src.height = srcH;
+  const sctx = src.getContext("2d");
+  if (!sctx) {
+    return { asset, trimmedWhiteEdges: false, upscaled: false };
+  }
+  sctx.drawImage(img, 0, 0, srcW, srcH);
+
+  // Detect solid near-white outer border strips (common AI/export mistake on covers)
+  const data = sctx.getImageData(0, 0, srcW, srcH).data;
+  const isNearWhite = (x: number, y: number) => {
+    const idx = (y * srcW + x) * 4;
+    return data[idx] > 246 && data[idx + 1] > 246 && data[idx + 2] > 246;
+  };
+  const maxX = Math.round(srcW * 0.06);
+  const maxY = Math.round(srcH * 0.06);
+  const rowWhiteRatio = (y: number) => {
+    let white = 0;
+    let total = 0;
+    const step = Math.max(1, Math.floor(srcW / 120));
+    for (let x = 0; x < srcW; x += step) {
+      total += 1;
+      if (isNearWhite(x, y)) white += 1;
+    }
+    return total ? white / total : 0;
+  };
+  const colWhiteRatio = (x: number) => {
+    let white = 0;
+    let total = 0;
+    const step = Math.max(1, Math.floor(srcH / 120));
+    for (let y = 0; y < srcH; y += step) {
+      total += 1;
+      if (isNearWhite(x, y)) white += 1;
+    }
+    return total ? white / total : 0;
+  };
+
+  let top = 0;
+  while (top < maxY && rowWhiteRatio(top) > 0.96) top += 1;
+  let bottom = srcH - 1;
+  while (bottom > srcH - 1 - maxY && rowWhiteRatio(bottom) > 0.96) bottom -= 1;
+  let left = 0;
+  while (left < maxX && colWhiteRatio(left) > 0.96) left += 1;
+  let right = srcW - 1;
+  while (right > srcW - 1 - maxX && colWhiteRatio(right) > 0.96) right -= 1;
+
+  const trimmedWhiteEdges = top > 2 || left > 2 || srcH - 1 - bottom > 2 || srcW - 1 - right > 2;
+  const sx = trimmedWhiteEdges ? Math.min(srcW - 20, left) : 0;
+  const sy = trimmedWhiteEdges ? Math.min(srcH - 20, top) : 0;
+  const sw = trimmedWhiteEdges ? Math.max(20, right - sx + 1) : srcW;
+  const sh = trimmedWhiteEdges ? Math.max(20, bottom - sy + 1) : srcH;
+
+  const needsUpscale = Math.min(targetWidthPx / sw, targetHeightPx / sh) > 1.08;
+  let outW = sw;
+  let outH = sh;
+  if (needsUpscale) {
+    const factor = Math.min(2.5, Math.max(targetWidthPx / sw, targetHeightPx / sh));
+    outW = Math.min(3400, Math.round(sw * factor));
+    outH = Math.min(4200, Math.round(sh * factor));
+  }
+
+  if (!trimmedWhiteEdges && !needsUpscale) {
+    return { asset, trimmedWhiteEdges: false, upscaled: false };
+  }
+
+  const out = document.createElement("canvas");
+  out.width = outW;
+  out.height = outH;
+  const octx = out.getContext("2d");
+  if (!octx) {
+    return { asset, trimmedWhiteEdges: false, upscaled: false };
+  }
+  octx.imageSmoothingEnabled = true;
+  octx.imageSmoothingQuality = "high";
+  octx.drawImage(src, sx, sy, sw, sh, 0, 0, outW, outH);
+
+  const nextUrl = out.toDataURL("image/png");
+  const analysis = await analyzeImageDataUrl(nextUrl).catch(() => ({
+    widthPx: outW,
+    heightPx: outH,
+    dHash: asset.dHash || "",
+    marginScan: asset.marginScan,
+  }));
+
+  return {
+    asset: {
+      ...asset,
+      dataUrl: nextUrl,
+      mimeType: "image/png",
+      widthPx: analysis.widthPx,
+      heightPx: analysis.heightPx,
+      hash: `${analysis.widthPx}x${analysis.heightPx}:${quickHash(nextUrl)}`,
+      dHash: analysis.dHash,
+      marginScan: analysis.marginScan,
+    },
+    trimmedWhiteEdges,
+    upscaled: needsUpscale,
+  };
 }

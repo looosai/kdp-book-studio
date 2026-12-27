@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Download, Image as ImageIcon, Rotate3d } from "lucide-react";
+import { CoverOverlayPreview } from "./CoverOverlayPreview";
 import { export3DMockupPngBlob } from "../lib/image-tools";
 import { triggerBlobDownload } from "../lib/pdf-exporter";
 import {
@@ -98,13 +99,19 @@ export function Cover3DMockup({
               <img
                 src={project.frontCover.dataUrl}
                 alt="3D Front"
-                className="w-full h-full object-cover"
+                style={{
+                  transform: `translate(${project.frontTransform.offsetX}%, ${project.frontTransform.offsetY}%) scale(${project.frontTransform.scale})`,
+                }}
+                className={`w-full h-full ${
+                  project.coverFitMode === "cover" ? "object-cover" : "object-contain"
+                }`}
               />
             ) : (
               <div className="w-full h-full bg-gradient-to-br from-indigo-600 to-violet-600 text-white p-4 flex items-center justify-center text-center text-xs font-bold">
                 {project.title}
               </div>
             )}
+            <CoverOverlayPreview project={project} panel="front" />
             <div className="pointer-events-none absolute inset-y-0 left-0 w-4 bg-gradient-to-r from-black/20 to-transparent" />
           </div>
 
@@ -135,9 +142,15 @@ export function Cover3DMockup({
               <img
                 src={project.backCover.dataUrl}
                 alt="3D Back"
-                className="w-full h-full object-cover"
+                style={{
+                  transform: `translate(${project.backTransform.offsetX}%, ${project.backTransform.offsetY}%) scale(${project.backTransform.scale})`,
+                }}
+                className={`w-full h-full ${
+                  project.coverFitMode === "cover" ? "object-cover" : "object-contain"
+                }`}
               />
             )}
+            <CoverOverlayPreview project={project} panel="back" />
           </div>
 
           {/* Paper Edge (Right) */}

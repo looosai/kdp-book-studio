@@ -104,6 +104,7 @@ export interface CoverTextOverlay {
   ageBadge: string;
   badgeCorner: "top-right" | "top-left" | "bottom-right";
   textColorHex: string;
+  textBackdrop?: boolean;
   backBlurb: string;
   backSampleCount: number; // 0..4 approved interior thumbnails on back cover
   backSampleLabel: string;
@@ -275,6 +276,7 @@ export const DEFAULT_COVER_TEXT: CoverTextOverlay = {
   ageBadge: "AGES 3–5",
   badgeCorner: "top-right",
   textColorHex: "#ffffff",
+  textBackdrop: false,
   backBlurb:
     "Big, bold, easy-to-color illustrations designed to spark creativity, focus, and hours of screen-free fun!",
   backSampleCount: 0,
@@ -356,7 +358,7 @@ export function normalizeProject(raw: Partial<BookProjectV2> & { id: string }): 
         : "plain",
     fullBleedArt: raw.fullBleedArt ?? false,
     autoPadEvenPages: raw.autoPadEvenPages ?? true,
-    coverFitMode: raw.coverFitMode ?? "contain",
+    coverFitMode: raw.coverFitMode ?? "cover",
     spineOverrideIn: raw.spineOverrideIn ?? "",
     spineText: raw.spineText ?? raw.title ?? "",
     spineColorHex: raw.spineColorHex ?? "#0f172a",
@@ -523,6 +525,126 @@ export function getEffectiveDpi(
   const boxW = fullBleed ? trimWidthIn + bleedIn * 2 : Math.max(1, trimWidthIn - 1);
   const boxH = fullBleed ? trimHeightIn + bleedIn * 2 : Math.max(1, trimHeightIn - 1);
   const scale = Math.min(boxW / asset.widthPx, boxH / asset.heightPx);
+  return Math.round(1 / Math.max(scale, 0.0001));
+}
+
+export interface CoverIssue {
+  id: string;
+  severity: "fixable" | "manual";
+  label: string;
+  detail: string;
+}
+
+/**
+ * Inspects cover wrap settings, panel resolutions, white bleed edges, spine text eligibility,
+ * and placeholder metadata so Cover Designer can display a live health bar with 1-click auto-fix.
+ */
+export function analyzeCoverIssues(project: BookProjectV2): CoverIssue[] {
+  const issues: CoverIssue[] = [];
+  const wrap = computeWrapDimensions(project);
+
+  if (!project.frontCover) {
+    issues.push({
+      id: "missing-front",
+      severity: "manual",
+      label: "Front cover image missing",
+      detail: "Upload a front cover PNG or JPG to complete the full KDP wrap.",
+    });
+  }
+  if (!project.backCover) {
+    issues.push({
+      id: "missing-back",
+      severity: "fixable",
+      label: "Back cover missing",
+      detail: "Auto-Fix can generate a matching 300 DPI watermark-free back cover.",
+    });
+  }
+  if (project.coverFitMode === "contain" && (project.frontCover || project.backCover)) {
+    issues.push({
+      id: "contain-fit",
+      severity: "fixable",
+      label: "Fit mode is 'Contain' (white bleed strip risk)",
+      detail: "Auto-Fix switches to 'Cover (bleed fill)' for seamless full-bleed wraps.",
+    });
+  }
+  if (project.drawSpineText && !wrap.spineEligibleForText) {
+    issues.push({
+      id: "thin-spine-text",
+      severity: "fixable",
+      label: "Spine text enabled on thin book",
+      detail: "Auto-Fix disables spine text so KDP won't reject or clip it below 79 pages.",
+    });
+  }
+  if (project.frontCover && project.spineColorHex.toLowerCase() === "#0f172a") {
+    issues.push({
+      id: "default-spine-color",
+      severity: "fixable",
+      label: "Spine uses default dark slate color",
+      detail: "Auto-Fix samples your cover's edge color for a seamless spine.",
+    });
+  }
+  for (const [label, asset, id] of [
+    ["Front cover", project.frontCover, "low-dpi-front"],
+    ["Back cover", project.backCover, "low-dpi-back"],
+  ] as const) {
+    if (!asset) continue;
+    const dpi = getCoverEffectiveDpi(asset, project.trimWidthIn, project.trimHeightIn, wrap.bleedIn);
+    if (dpi > 0 && dpi < 240) {
+      issues.push({
+        id,
+        severity: "fixable",
+        label: `${label} is low-res (~${dpi} DPI)`,
+        detail: `Auto-Fix upscales ${asset.name} cleanly to 300 DPI print size.`,
+      });
+    }
+    if (asset.marginScan?.hasWhiteBleedEdge) {
+      issues.push({
+        id: `white-edge-${id}`,
+        severity: "fixable",
+        label: `${label} may have thin white outer border`,
+        detail: `Auto-Fix trims accidental pure-white outer edges so bleed reaches the cut line.`,
+      });
+    }
+  }
+  const normAuthor = project.author.trim().toLowerCase();
+  if (!normAuthor || normAuthor === "studio author") {
+    issues.push({
+      id: "placeholder-author",
+      severity: "manual",
+      label: "Placeholder author name ('Studio Author')",
+      detail: "Update your real pen name or imprint in Settings before publishing.",
+    });
+  }
+  const metaText = `${project.title} ${project.subtitle}`;
+  const approvedCount = project.pages.filter((p) => p.approved).length;
+  const match = metaText.match(
+    /\b(\d{1,3})\s+(?:[a-z]+\s+){0,3}(?:pictures|illustrations|designs|drawings|coloring\s+pages|colouring\s+pages)\b/i
+  );
+  if (match && approvedCount > 0) {
+    const claimed = Number.parseInt(match[1], 10);
+    if (Number.isFinite(claimed) && claimed > approvedCount) {
+      issues.push({
+        id: "count-mismatch",
+        severity: "manual",
+        label: `Title claims ${claimed} pictures (${approvedCount} approved)`,
+        detail: "Verify the count on your cover artwork matches the interior illustrations.",
+      });
+    }
+  }
+  return issues;
+}
+
+export function getCoverEffectiveDpi(
+  asset: BookAsset,
+  trimWidthIn: number,
+  trimHeightIn: number,
+  bleedIn: number
+): number {
+  if (asset.widthPx <= 0 || asset.heightPx <= 0) return 0;
+  const panelW = Math.max(1, trimWidthIn + bleedIn);
+  const panelH = Math.max(1, trimHeightIn + bleedIn * 2);
+  // In "cover" bleed-fill mode, the tighter axis determines effective DPI
+  const scale = Math.max(panelW / asset.widthPx, panelH / asset.heightPx);
   return Math.round(1 / Math.max(scale, 0.0001));
 }
 
@@ -694,6 +816,69 @@ export function runQualityChecks(project: BookProjectV2): QaFinding[] {
       detail: `Wrap target: ${wrap.widthIn.toFixed(3)}" × ${wrap.heightIn.toFixed(3)}" (${wrap.widthPx300}×${wrap.heightPx300}px @ 300 DPI).`,
       targetSection: "cover-designer",
     });
+  }
+
+  if ((project.frontCover || project.backCover) && project.coverFitMode === "contain") {
+    findings.push({
+      id: "cover-contain-bleed-risk",
+      severity: "warn",
+      title: "Cover fit is 'Contain' (white bleed strip risk)",
+      detail:
+        "If cover artwork aspect ratio doesn't match the full-bleed wrap, 'Contain' leaves white borders near the spine or outer edges. Switch Fit to 'Cover (bleed fill)' in Cover Designer.",
+      targetSection: "cover-designer",
+    });
+  }
+
+  for (const [label, asset] of [
+    ["Front cover", project.frontCover],
+    ["Back cover", project.backCover],
+  ] as const) {
+    if (!asset) continue;
+    const dpi = getCoverEffectiveDpi(
+      asset,
+      project.trimWidthIn,
+      project.trimHeightIn,
+      wrap.bleedIn
+    );
+    if (dpi > 0 && dpi < 240) {
+      findings.push({
+        id: `low-dpi-cover-${label.toLowerCase().replace(/\s+/g, "-")}`,
+        severity: "warn",
+        title: `${label} resolution is low (~${dpi} DPI)`,
+        detail: `${asset.name} is ${asset.widthPx}×${asset.heightPx}px. Use Touch Up → Upscale to 300 DPI or upload a higher-resolution cover (~${Math.round((project.trimWidthIn + wrap.bleedIn) * 300)}×${Math.round((project.trimHeightIn + wrap.bleedIn * 2) * 300)}px).`,
+        targetSection: "cover-designer",
+      });
+    }
+  }
+
+  const normalizedAuthor = project.author.trim().toLowerCase();
+  if (!normalizedAuthor || normalizedAuthor === "studio author") {
+    findings.push({
+      id: "placeholder-author",
+      severity: "warn",
+      title: "Placeholder author name detected",
+      detail:
+        "Replace 'Studio Author' with your real pen name or imprint in Settings before publishing to KDP.",
+      targetSection: "settings",
+    });
+  }
+
+  const metaText = `${project.title} ${project.subtitle}`;
+  const artClaimMatch = metaText.match(
+    /\b(\d{1,3})\s+(?:[a-z]+\s+){0,3}(?:pictures|illustrations|designs|drawings|coloring\s+pages|colouring\s+pages)\b/i
+  );
+  if (artClaimMatch && approvedPages.length > 0) {
+    const claimedCount = Number.parseInt(artClaimMatch[1], 10);
+    if (Number.isFinite(claimedCount) && claimedCount > approvedPages.length) {
+      findings.push({
+        id: "title-art-count-mismatch",
+        severity: "warn",
+        title: `Title/subtitle claims ${claimedCount} pictures, but only ${approvedPages.length} approved`,
+        detail:
+          "KDP may reject listings or buyers may leave poor reviews if the cover/title count exceeds the actual illustrations in the interior PDF.",
+        targetSection: "illustrations",
+      });
+    }
   }
 
   // 6. AI disclosure check

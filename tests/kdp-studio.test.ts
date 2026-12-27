@@ -255,4 +255,127 @@ describe("Compliance Scanner, Keywords, Duplicates & Score", () => {
       expect(parsed.getPageCount()).toBe(2);
     }
   });
+
+  it("defaults coverFitMode to cover and flags contain, placeholder author, and count mismatch", async () => {
+    const { runQualityChecks } = await import("../app/lib/studio-types");
+    const def = normalizeProject({ id: "cf-default" });
+    expect(def.coverFitMode).toBe("cover");
+
+    const p = normalizeProject({
+      id: "cover-qa",
+      title: "My First Cute Animal Colouring Book",
+      subtitle: "40 Fun and Easy Pictures for Little Artists Ages 3-5",
+      author: "Studio Author",
+      coverFitMode: "contain",
+      frontCover: makeAsset("fc", "front.png", "fc"),
+      backCover: makeAsset("bc", "back.png", "bc"),
+      pages: Array.from({ length: 10 }, (_, i) =>
+        makeAsset(`p${i}`, `p${i}.png`, `h${i}`, i.toString(16).padStart(16, "b"))
+      ),
+    });
+    const findings = runQualityChecks(p);
+    expect(findings.some((f) => f.id === "cover-contain-bleed-risk")).toBe(true);
+    expect(findings.some((f) => f.id === "placeholder-author")).toBe(true);
+    expect(
+      findings.some(
+        (f) => f.id === "title-art-count-mismatch" && f.title.includes("40") && f.title.includes("10")
+      )
+    ).toBe(true);
+  });
+
+  it("exports a valid full-bleed clipped cover wrap PDF", async () => {
+    const { PDFDocument } = await import("pdf-lib");
+    const { buildWrapCoverPdfBytes } = await import("../app/lib/pdf-exporter");
+    const tinyPng =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ZkAAAAASUVORK5CYII=";
+    const coverAsset = {
+      ...makeAsset("c1", "cover.png", "c1"),
+      dataUrl: tinyPng,
+      widthPx: 1,
+      heightPx: 1,
+    };
+    const p = normalizeProject({
+      id: "wrap-test",
+      coverFitMode: "cover",
+      frontCover: coverAsset,
+      backCover: coverAsset,
+      pages: Array.from({ length: 12 }, (_, i) =>
+        makeAsset(`p${i}`, `p${i}.png`, `h${i}`)
+      ),
+    });
+    const bytes = await buildWrapCoverPdfBytes(p, "upload");
+    const pdf = await PDFDocument.load(bytes);
+    expect(pdf.getPageCount()).toBe(1);
+    const { width, height } = pdf.getPage(0).getSize();
+    // 8.5*2 + 0.125*2 + spine(24*0.002252) = ~17.304 in * 72 pt/in
+    expect(width).toBeGreaterThan(17.2 * 72);
+    expect(height).toBeCloseTo(11.25 * 72, 1);
+  });
+
+  it("computes cover effective DPI and flags low-resolution covers", async () => {
+    const { getCoverEffectiveDpi, runQualityChecks } = await import("../app/lib/studio-types");
+    const hiRes = {
+      ...makeAsset("hi", "hi.png", "hi"),
+      widthPx: 2588,
+      heightPx: 3375,
+    };
+    const lowRes = {
+      ...makeAsset("lo", "lo.png", "lo"),
+      widthPx: 1000,
+      heightPx: 1300,
+    };
+    expect(getCoverEffectiveDpi(hiRes, 8.5, 11, 0.125)).toBeGreaterThanOrEqual(299);
+    expect(getCoverEffectiveDpi(lowRes, 8.5, 11, 0.125)).toBeLessThan(150);
+
+    const p = normalizeProject({
+      id: "lo-cov",
+      coverFitMode: "cover",
+      frontCover: lowRes,
+      backCover: hiRes,
+      pages: Array.from({ length: 12 }, (_, i) =>
+        makeAsset(`p${i}`, `p${i}.png`, `h${i}`)
+      ),
+    });
+    const findings = runQualityChecks(p);
+    expect(findings.some((f) => f.id === "low-dpi-cover-front-cover")).toBe(true);
+    expect(findings.some((f) => f.id === "low-dpi-cover-back-cover")).toBe(false);
+  });
+
+  it("analyzes fixable vs manual cover errors cleanly", async () => {
+    const { analyzeCoverIssues } = await import("../app/lib/studio-types");
+    const p = normalizeProject({
+      id: "cov-issues",
+      title: "Cute Book",
+      subtitle: "40 Fun Pictures",
+      author: "Studio Author",
+      coverFitMode: "contain",
+      drawSpineText: true,
+      spineColorHex: "#0f172a",
+      frontCover: {
+        ...makeAsset("f1", "front.png", "f1"),
+        widthPx: 900,
+        heightPx: 1200,
+        marginScan: {
+          hasSafeMarginIntrusion: false,
+          topDarkRatio: 0,
+          bottomDarkRatio: 0,
+          leftDarkRatio: 0,
+          rightDarkRatio: 0,
+          hasWhiteBleedEdge: true,
+        },
+      },
+      backCover: null,
+      pages: Array.from({ length: 10 }, (_, i) => makeAsset(`p${i}`, `p${i}.png`, `h${i}`)),
+    });
+    const issues = analyzeCoverIssues(p);
+    const ids = issues.map((i) => i.id);
+    expect(ids).toContain("missing-back");
+    expect(ids).toContain("contain-fit");
+    expect(ids).toContain("thin-spine-text");
+    expect(ids).toContain("default-spine-color");
+    expect(ids).toContain("low-dpi-front");
+    expect(ids).toContain("white-edge-low-dpi-front");
+    expect(ids).toContain("placeholder-author");
+    expect(ids).toContain("count-mismatch");
+  });
 });

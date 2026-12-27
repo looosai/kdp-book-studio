@@ -1,5 +1,18 @@
 import JSZip from "jszip";
-import { PDFDocument, StandardFonts, degrees, rgb, type PDFFont, type PDFImage, type PDFPage } from "pdf-lib";
+import {
+  PDFDocument,
+  StandardFonts,
+  clip,
+  degrees,
+  endPath,
+  popGraphicsState,
+  pushGraphicsState,
+  rectangle,
+  rgb,
+  type PDFFont,
+  type PDFImage,
+  type PDFPage,
+} from "pdf-lib";
 import { processLineArtDataUrl } from "./image-tools";
 import { KDP_BARCODE_ZONE, buildKdpUploadSheetText } from "./kdp-math";
 import {
@@ -531,36 +544,78 @@ export async function buildWrapCoverPdfBytes(
   const backBoxX = bleedPt;
   const spineBoxX = bleedPt + trimW;
   const frontBoxX = bleedPt + trimW + spineW;
+  const backPanelW = bleedPt + trimW;
+  const frontPanelW = bleedPt + trimW;
 
+  // Back cover extends across left, top, and bottom bleed edges and is clipped at the spine
   if (project.backCover) {
-    onProgress?.(1, 3, "Embedding back cover...");
+    onProgress?.(1, 3, "Embedding back cover (full bleed)...");
     const backImg = await embedDataUrl(
       pdf,
       project.backCover.dataUrl,
       project.backCover.mimeType
     );
     const rect = fitRect(
-      trimW,
-      trimH,
+      backPanelW,
+      wrapH,
       backImg.width,
       backImg.height,
       project.coverFitMode,
       project.backTransform
     );
+    page.pushOperators(
+      pushGraphicsState(),
+      rectangle(0, 0, backPanelW, wrapH),
+      clip(),
+      endPath()
+    );
     page.drawImage(backImg, {
-      x: backBoxX + rect.x,
-      y: bleedPt + rect.y,
+      x: rect.x,
+      y: rect.y,
       width: rect.width,
       height: rect.height,
     });
+    page.pushOperators(popGraphicsState());
   }
 
+  // Front cover extends across right, top, and bottom bleed edges and is clipped at the spine
+  if (project.frontCover) {
+    onProgress?.(2, 3, "Embedding front cover (full bleed)...");
+    const frontImg = await embedDataUrl(
+      pdf,
+      project.frontCover.dataUrl,
+      project.frontCover.mimeType
+    );
+    const rect = fitRect(
+      frontPanelW,
+      wrapH,
+      frontImg.width,
+      frontImg.height,
+      project.coverFitMode,
+      project.frontTransform
+    );
+    page.pushOperators(
+      pushGraphicsState(),
+      rectangle(frontBoxX, 0, frontPanelW, wrapH),
+      clip(),
+      endPath()
+    );
+    page.drawImage(frontImg, {
+      x: frontBoxX + rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height,
+    });
+    page.pushOperators(popGraphicsState());
+  }
+
+  // Spine spans the entire wrap height (including top/bottom bleed) with 0.5pt seam overlap
   if (spineW > 0) {
     page.drawRectangle({
-      x: spineBoxX,
-      y: bleedPt,
-      width: spineW,
-      height: trimH,
+      x: spineBoxX - 0.5,
+      y: 0,
+      width: spineW + 1,
+      height: wrapH,
       color: hexToRgb(project.spineColorHex || "#0f172a"),
     });
 
@@ -582,34 +637,40 @@ export async function buildWrapCoverPdfBytes(
     }
   }
 
-  if (project.frontCover) {
-    onProgress?.(2, 3, "Embedding front cover...");
-    const frontImg = await embedDataUrl(
-      pdf,
-      project.frontCover.dataUrl,
-      project.frontCover.mimeType
-    );
-    const rect = fitRect(
-      trimW,
-      trimH,
-      frontImg.width,
-      frontImg.height,
-      project.coverFitMode,
-      project.frontTransform
-    );
-    page.drawImage(frontImg, {
-      x: frontBoxX + rect.x,
-      y: bleedPt + rect.y,
-      width: rect.width,
-      height: rect.height,
-    });
-  }
-
   // Optional KDP-ready typography & badge overlays baked cleanly onto front/back panels
   if (project.coverText?.enabled) {
     const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
     const reg = await pdf.embedFont(StandardFonts.Helvetica);
     const textCol = hexToRgb(project.coverText.textColorHex || "#ffffff");
+
+    if (project.coverText.textBackdrop) {
+      if (project.coverText.showTitle && project.title.trim()) {
+        const bandY =
+          project.coverText.titlePosition === "center"
+            ? bleedPt + trimH * 0.34
+            : project.coverText.titlePosition === "bottom"
+              ? bleedPt + trimH * 0.08
+              : bleedPt + trimH * 0.62;
+        page.drawRectangle({
+          x: frontBoxX,
+          y: bandY,
+          width: trimW,
+          height: trimH * 0.32,
+          color: rgb(0.06, 0.09, 0.16),
+          opacity: 0.42,
+        });
+      }
+      if (project.coverText.backBlurb.trim()) {
+        page.drawRectangle({
+          x: backBoxX,
+          y: bleedPt + trimH * 0.6,
+          width: trimW,
+          height: trimH * 0.32,
+          color: rgb(0.06, 0.09, 0.16),
+          opacity: 0.42,
+        });
+      }
+    }
 
     if (project.coverText.showTitle && project.title.trim()) {
       const scale = Math.max(0.7, Math.min(1.4, project.coverText.titleScale || 1));

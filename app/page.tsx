@@ -27,10 +27,12 @@ import {
   LogOut,
   Menu,
   Moon,
+  Paintbrush,
   Pipette,
   Plus,
   QrCode,
   Redo2,
+  RotateCcw,
   Search,
   Settings,
   Share2,
@@ -58,6 +60,7 @@ import { CloudAssetsPanel } from "./components/CloudAssetsPanel";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
 import { Cover3DMockup } from "./components/Cover3DMockup";
 import { CoverOverlayPreview } from "./components/CoverOverlayPreview";
+import { CoverTouchUpModal } from "./components/CoverTouchUpModal";
 import { DuplicateInspectorModal } from "./components/DuplicateInspectorModal";
 import { ImageRepairModal } from "./components/ImageRepairModal";
 import { LanguageSwitcher } from "./components/LanguageSwitcher";
@@ -85,9 +88,11 @@ import {
 } from "./lib/brand-presets";
 import {
   autoRepairBookAsset,
+  autoRepairCoverAsset,
   buildProjectBundleBlob,
   extractDominantColorHex,
   fileToBookAsset,
+  generateMatchingBackCoverAsset,
   importAssetsFromZip,
   naturalCompare,
   parseProjectBundleFile,
@@ -123,9 +128,11 @@ import {
   DEFAULT_MATTER,
   DEFAULT_QR_SETTINGS,
   DEFAULT_TRANSFORM,
+  analyzeCoverIssues,
   computeWrapDimensions,
   findDuplicatePairs,
   getContrastTextColor,
+  getCoverEffectiveDpi,
   getEffectiveDpi,
   normalizeProject,
   runKdpApprovalGate,
@@ -203,7 +210,7 @@ function makeStarterProject(
     blankBackStyle: "plain",
     fullBleedArt: false,
     autoPadEvenPages: true,
-    coverFitMode: "contain",
+    coverFitMode: "cover",
     spineOverrideIn: "",
     spineText: "My First Cute Animal Colouring Book",
     spineColorHex: "#0f172a",
@@ -266,6 +273,10 @@ export default function KdpBookStudioPage() {
   const [showAiModal, setShowAiModal] = useState(false);
   const [showAmazonModal, setShowAmazonModal] = useState(false);
   const [repairAsset, setRepairAsset] = useState<BookAsset | null>(null);
+  const [coverTouchUpTarget, setCoverTouchUpTarget] = useState<
+    "front" | "back" | null
+  >(null);
+  const [showCoverGuides, setShowCoverGuides] = useState(true);
   const [showPalette, setShowPalette] = useState(false);
   const [darkMode, setDarkMode] = useState(false);
   const [locale, setLocale] = useState<Locale>("en");
@@ -298,6 +309,7 @@ export default function KdpBookStudioPage() {
   const [canCancelExport, setCanCancelExport] = useState(false);
   const [normalizeBorderStyle, setNormalizeBorderStyle] =
     useState<Exclude<BorderFrameStyle, "none">>("thin");
+  const [autoCenterArtwork, setAutoCenterArtwork] = useState(true);
   const [banner, setBanner] = useState<{
     tone: "ok" | "warn";
     text: string;
@@ -969,6 +981,7 @@ export default function KdpBookStudioPage() {
           addSafeMargin: true,
           upscaleIfLowRes: true,
           stripOuterBorder: true,
+          trimInnerWhitespace: autoCenterArtwork,
           normalizeToTargetFrame: true,
           uniformBorderStyle: chosenStyle,
         });
@@ -1293,6 +1306,86 @@ export default function KdpBookStudioPage() {
     const hex = await extractDominantColorHex(src);
     updateProject((p) => ({ ...p, spineColorHex: hex }));
     setBanner({ tone: "ok", text: `Matched spine color to cover (${hex}).` });
+  }
+
+  async function handleAutoFixCover() {
+    const targetProject = activeProject;
+    const targetWrap = computeWrapDimensions(targetProject);
+    const panelTargetW = Math.round((targetProject.trimWidthIn + targetWrap.bleedIn) * 300);
+    const panelTargetH = Math.round((targetProject.trimHeightIn + targetWrap.bleedIn * 2) * 300);
+
+    setBusyLabel("Fixing cover errors...");
+    setExportProgress(10);
+    const fixes: string[] = [];
+    try {
+      let nextFront = targetProject.frontCover;
+      let nextBack = targetProject.backCover;
+      let nextFit: CoverFitMode = targetProject.coverFitMode;
+      let nextDrawSpineText = targetProject.drawSpineText;
+      let nextSpineHex = targetProject.spineColorHex;
+
+      if (nextFit === "contain") {
+        nextFit = "cover";
+        fixes.push("switched Fit to Cover (full-bleed)");
+      }
+      if (nextDrawSpineText && !targetWrap.spineEligibleForText) {
+        nextDrawSpineText = false;
+        fixes.push("disabled spine text (thin book <79p)");
+      }
+
+      if (nextFront) {
+        setBusyLabel("Repairing front cover edges & DPI...");
+        setExportProgress(35);
+        const res = await autoRepairCoverAsset(nextFront, panelTargetW, panelTargetH);
+        nextFront = res.asset;
+        if (res.trimmedWhiteEdges) fixes.push("trimmed white border on front cover");
+        if (res.upscaled) fixes.push("upscaled front cover to 300 DPI");
+      }
+
+      if (nextBack) {
+        setBusyLabel("Repairing back cover edges & DPI...");
+        setExportProgress(65);
+        const res = await autoRepairCoverAsset(nextBack, panelTargetW, panelTargetH);
+        nextBack = res.asset;
+        if (res.trimmedWhiteEdges) fixes.push("trimmed white border on back cover");
+        if (res.upscaled) fixes.push("upscaled back cover to 300 DPI");
+      } else {
+        setBusyLabel("Generating matching back cover...");
+        setExportProgress(65);
+        nextBack = await generateMatchingBackCoverAsset({
+          ...targetProject,
+          frontCover: nextFront,
+        });
+        fixes.push("generated 300 DPI matching back cover");
+      }
+
+      const colorSrc = nextFront?.dataUrl || nextBack?.dataUrl;
+      if (colorSrc && nextSpineHex.toLowerCase() === "#0f172a") {
+        nextSpineHex = await extractDominantColorHex(colorSrc);
+        fixes.push(`matched spine color (${nextSpineHex})`);
+      }
+
+      updateProjectForId(targetProject.id, (prev) => ({
+        ...prev,
+        frontCover: nextFront,
+        backCover: nextBack,
+        coverFitMode: nextFit,
+        drawSpineText: nextDrawSpineText,
+        spineColorHex: nextSpineHex,
+      }));
+
+      setExportProgress(100);
+      setBanner({
+        tone: "ok",
+        text:
+          fixes.length > 0
+            ? `Cover auto-fixed: ${fixes.join(", ")}. Press Ctrl+Z to undo.`
+            : "Cover checked — no auto-fixable bleed or resolution errors found!",
+      });
+    } finally {
+      setBusyLabel("");
+      setExportProgress(0);
+    }
   }
 
   function handleSavePreset(name: string) {
@@ -2160,6 +2253,18 @@ export default function KdpBookStudioPage() {
                         <option value="rounded">Rounded</option>
                         <option value="bold">Bold</option>
                       </select>
+                      <label
+                        title="Trim uneven empty top/bottom whitespace so illustrations sit optically centered"
+                        className="inline-flex items-center gap-1 px-2 py-2 text-[11px] font-medium text-sky-900 border-r border-sky-200/80 cursor-pointer select-none"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={autoCenterArtwork}
+                          onChange={(e) => setAutoCenterArtwork(e.target.checked)}
+                          className="accent-sky-600"
+                        />
+                        Center
+                      </label>
                       <button
                         type="button"
                         disabled={Boolean(busyLabel)}
@@ -2800,9 +2905,90 @@ export default function KdpBookStudioPage() {
               </p>
             </div>
 
+            {(() => {
+              const coverIssues = analyzeCoverIssues(activeProject);
+              const fixableCount = coverIssues.filter((i) => i.severity === "fixable").length;
+              return (
+                <div
+                  className={`rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs ${
+                    coverIssues.length === 0
+                      ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                      : "bg-amber-50/70 border-amber-200 text-amber-950"
+                  }`}
+                >
+                  <div className="space-y-1 flex-1 min-w-[220px]">
+                    <p className="font-semibold flex items-center gap-1.5">
+                      {coverIssues.length === 0 ? (
+                        <>
+                          <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                          Cover wrap looks KDP-ready (full bleed, crisp DPI, valid spine)
+                        </>
+                      ) : (
+                        <>
+                          <AlertTriangle className="h-4 w-4 text-amber-600" />
+                          {coverIssues.length} Cover Check{coverIssues.length === 1 ? "" : "s"} ({fixableCount} auto-fixable)
+                        </>
+                      )}
+                    </p>
+                    {coverIssues.length > 0 && (
+                      <ul className="space-y-0.5 pl-5 list-disc text-[11px] text-amber-900/90">
+                        {coverIssues.slice(0, 5).map((iss) => (
+                          <li key={iss.id}>
+                            <strong>{iss.label}</strong> — {iss.detail}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {activeProject.backCover && (
+                      <button
+                        type="button"
+                        onClick={() => setCoverTouchUpTarget("back")}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 font-semibold hover:bg-slate-50"
+                      >
+                        <Paintbrush className="h-3.5 w-3.5" />
+                        Touch Up Back
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={Boolean(busyLabel)}
+                      onClick={() => void handleAutoFixCover()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-fuchsia-600 text-white font-semibold hover:bg-fuchsia-700 disabled:opacity-50"
+                    >
+                      <Wand2 className="h-3.5 w-3.5" />
+                      Fix Cover Errors
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <label className="border border-slate-200 rounded-xl p-3.5 bg-slate-50 text-xs space-y-1.5">
-                <span className="font-semibold block">Back Cover</span>
+              <div className="border border-slate-200 rounded-xl p-3.5 bg-slate-50 text-xs space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold">Back Cover</span>
+                  {activeProject.backCover && (() => {
+                    const bDpi = getCoverEffectiveDpi(
+                      activeProject.backCover,
+                      activeProject.trimWidthIn,
+                      activeProject.trimHeightIn,
+                      wrap.bleedIn
+                    );
+                    return (
+                      <span
+                        className={`px-1.5 py-0.5 rounded font-semibold text-[10px] ${
+                          bDpi >= 240
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-amber-100 text-amber-800"
+                        }`}
+                      >
+                        {activeProject.backCover.widthPx}×{activeProject.backCover.heightPx} • ~{bDpi} DPI
+                      </span>
+                    );
+                  })()}
+                </div>
                 <input
                   type="file"
                   accept="image/png,image/jpeg"
@@ -2815,9 +3001,63 @@ export default function KdpBookStudioPage() {
                     e.target.value = "";
                   }}
                 />
-              </label>
-              <label className="border border-slate-200 rounded-xl p-3.5 bg-slate-50 text-xs space-y-1.5">
-                <span className="font-semibold block">Front Cover</span>
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  <button
+                    type="button"
+                    disabled={Boolean(busyLabel)}
+                    onClick={async () => {
+                      setBusyLabel("Generating matching back cover...");
+                      try {
+                        const generated = await generateMatchingBackCoverAsset(activeProject);
+                        updateProject((p) => ({ ...p, backCover: generated }));
+                        setBanner({
+                          tone: "ok",
+                          text: `Generated 300 DPI matching back cover (${generated.widthPx}×${generated.heightPx}px) with zero watermark! Press Ctrl+Z to undo.`,
+                        });
+                      } finally {
+                        setBusyLabel("");
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold hover:bg-indigo-100 disabled:opacity-50"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    Generate Matching Back
+                  </button>
+                  {activeProject.backCover && (
+                    <button
+                      type="button"
+                      onClick={() => setCoverTouchUpTarget("back")}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white text-slate-700 border border-slate-200 font-semibold hover:bg-slate-100"
+                    >
+                      <Paintbrush className="h-3 w-3" />
+                      Touch Up
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="border border-slate-200 rounded-xl p-3.5 bg-slate-50 text-xs space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold">Front Cover</span>
+                  {activeProject.frontCover && (() => {
+                    const fDpi = getCoverEffectiveDpi(
+                      activeProject.frontCover,
+                      activeProject.trimWidthIn,
+                      activeProject.trimHeightIn,
+                      wrap.bleedIn
+                    );
+                    return (
+                      <span
+                        className={`px-1.5 py-0.5 rounded font-semibold text-[10px] ${
+                          fDpi >= 240
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-amber-100 text-amber-800"
+                        }`}
+                      >
+                        {activeProject.frontCover.widthPx}×{activeProject.frontCover.heightPx} • ~{fDpi} DPI
+                      </span>
+                    );
+                  })()}
+                </div>
                 <input
                   type="file"
                   accept="image/png,image/jpeg"
@@ -2830,7 +3070,19 @@ export default function KdpBookStudioPage() {
                     e.target.value = "";
                   }}
                 />
-              </label>
+                {activeProject.frontCover && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setCoverTouchUpTarget("front")}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white text-slate-700 border border-slate-200 font-semibold hover:bg-slate-100"
+                    >
+                      <Paintbrush className="h-3 w-3" />
+                      Touch Up
+                    </button>
+                  </div>
+                )}
+              </div>
               <label className="border border-slate-200 rounded-xl p-3.5 bg-slate-50 text-xs space-y-1.5">
                 <span className="font-semibold block">KDP Template Overlay</span>
                 <input
@@ -2917,6 +3169,14 @@ export default function KdpBookStudioPage() {
                 />
                 Show ISBN barcode zone
               </label>
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={showCoverGuides}
+                  onChange={(e) => setShowCoverGuides(e.target.checked)}
+                />
+                Bleed &amp; safe guides
+              </label>
               {activeProject.templateOverlayDataUrl && (
                 <label className="flex items-center gap-1.5">
                   <input
@@ -2929,8 +3189,18 @@ export default function KdpBookStudioPage() {
               )}
             </div>
 
-            <div className="relative flex w-full aspect-[22/11] bg-slate-200 border-2 border-indigo-400 rounded-xl overflow-hidden">
-              <div className="relative flex-1 bg-white flex items-center justify-center overflow-hidden">
+            <div
+              style={{
+                aspectRatio: `${wrap.widthIn} / ${wrap.heightIn}`,
+              }}
+              className="relative flex w-full max-w-4xl mx-auto bg-slate-200 border border-slate-400 rounded-md overflow-hidden shadow-md"
+            >
+              <div
+                style={{
+                  width: `${((wrap.bleedIn + activeProject.trimWidthIn) / wrap.widthIn) * 100}%`,
+                }}
+                className="relative h-full bg-white flex items-center justify-center overflow-hidden"
+              >
                 {activeProject.backCover && (
                   <img
                     src={activeProject.backCover.dataUrl}
@@ -2948,12 +3218,12 @@ export default function KdpBookStudioPage() {
                 {activeProject.showBarcodeGuide && (
                   <div
                     style={{
-                      width: `${(2.0 / activeProject.trimWidthIn) * 100}%`,
-                      height: `${(1.2 / activeProject.trimHeightIn) * 100}%`,
-                      right: `${(0.25 / activeProject.trimWidthIn) * 100}%`,
-                      bottom: `${(0.25 / activeProject.trimHeightIn) * 100}%`,
+                      width: `${(2.0 / (wrap.bleedIn + activeProject.trimWidthIn)) * 100}%`,
+                      height: `${(1.2 / wrap.heightIn) * 100}%`,
+                      right: `${(0.25 / (wrap.bleedIn + activeProject.trimWidthIn)) * 100}%`,
+                      bottom: `${((wrap.bleedIn + 0.25) / wrap.heightIn) * 100}%`,
                     }}
-                    className="pointer-events-none absolute border-2 border-dashed border-rose-500 bg-rose-50/85 flex items-center justify-center text-[9px] font-bold text-rose-700 text-center px-1"
+                    className="pointer-events-none absolute border-2 border-dashed border-rose-500 bg-rose-50/85 flex items-center justify-center text-[8px] font-bold text-rose-700 text-center px-1"
                   >
                     ISBN BARCODE 2&quot;×1.2&quot;
                   </div>
@@ -2962,18 +3232,26 @@ export default function KdpBookStudioPage() {
               </div>
               <div
                 style={{
+                  width: `${(wrap.spineIn / wrap.widthIn) * 100}%`,
+                  minWidth: "4px",
                   backgroundColor: activeProject.spineColorHex,
                   color: getContrastTextColor(activeProject.spineColorHex),
                 }}
-                className="w-8 flex items-center justify-center text-[10px]"
+                title={`Spine width: ${wrap.spineIn.toFixed(3)}" (${wrap.spineEligibleForText ? "Text eligible" : "No spine text below 79 pages"})`}
+                className="h-full flex items-center justify-center text-[9px] shrink-0 overflow-hidden"
               >
-                <span className="-rotate-90 whitespace-nowrap">
-                  {activeProject.drawSpineText && wrap.spineEligibleForText
-                    ? activeProject.spineText
-                    : "SPINE"}
-                </span>
+                {activeProject.drawSpineText && wrap.spineEligibleForText && (
+                  <span className="-rotate-90 whitespace-nowrap font-bold">
+                    {activeProject.spineText}
+                  </span>
+                )}
               </div>
-              <div className="relative flex-1 bg-white flex items-center justify-center overflow-hidden">
+              <div
+                style={{
+                  width: `${((wrap.bleedIn + activeProject.trimWidthIn) / wrap.widthIn) * 100}%`,
+                }}
+                className="relative h-full bg-white flex items-center justify-center overflow-hidden"
+              >
                 {activeProject.frontCover && (
                   <img
                     src={activeProject.frontCover.dataUrl}
@@ -2990,6 +3268,30 @@ export default function KdpBookStudioPage() {
                 )}
                 <CoverOverlayPreview project={activeProject} panel="front" />
               </div>
+              {showCoverGuides && (
+                <>
+                  {/* Trim line inset by exact KDP bleed */}
+                  <div
+                    style={{
+                      left: `${(wrap.bleedIn / wrap.widthIn) * 100}%`,
+                      right: `${(wrap.bleedIn / wrap.widthIn) * 100}%`,
+                      top: `${(wrap.bleedIn / wrap.heightIn) * 100}%`,
+                      bottom: `${(wrap.bleedIn / wrap.heightIn) * 100}%`,
+                    }}
+                    className="pointer-events-none absolute border border-indigo-500/80"
+                  />
+                  {/* Safe zone inset by bleed + 0.25" */}
+                  <div
+                    style={{
+                      left: `${((wrap.bleedIn + 0.25) / wrap.widthIn) * 100}%`,
+                      right: `${((wrap.bleedIn + 0.25) / wrap.widthIn) * 100}%`,
+                      top: `${((wrap.bleedIn + 0.25) / wrap.heightIn) * 100}%`,
+                      bottom: `${((wrap.bleedIn + 0.25) / wrap.heightIn) * 100}%`,
+                    }}
+                    className="pointer-events-none absolute border border-dashed border-emerald-500/80"
+                  />
+                </>
+              )}
               {activeProject.templateOverlayDataUrl && showOverlay && (
                 <img
                   src={activeProject.templateOverlayDataUrl}
@@ -2998,10 +3300,41 @@ export default function KdpBookStudioPage() {
                 />
               )}
             </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 max-w-4xl mx-auto">
+              <span>
+                Exact ratio {wrap.widthIn.toFixed(3)}&quot; × {wrap.heightIn.toFixed(3)}&quot; • Spine {wrap.spineIn.toFixed(3)}&quot;{" "}
+                {wrap.spineEligibleForText ? "(text eligible)" : "(no spine text on thin books)"}
+              </span>
+              {showCoverGuides && (
+                <span className="inline-flex items-center gap-3">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="inline-block w-3 h-0.5 bg-indigo-500" /> Trim line
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="inline-block w-3 border-t border-dashed border-emerald-500" /> 0.25&quot; Safe zone
+                  </span>
+                </span>
+              )}
+            </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
-                <p className="font-semibold text-slate-700">Back Cover Pan/Zoom</p>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-semibold text-slate-700">Back Cover Pan/Zoom</p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateProject((p) => ({
+                        ...p,
+                        backTransform: { ...DEFAULT_TRANSFORM },
+                      }))
+                    }
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-indigo-700"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Reset
+                  </button>
+                </div>
                 <div className="grid grid-cols-3 gap-2">
                   <label className="space-y-0.5">
                     <span>Zoom ({activeProject.backTransform.scale.toFixed(2)}×)</span>
@@ -3055,7 +3388,22 @@ export default function KdpBookStudioPage() {
                 </div>
               </div>
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
-                <p className="font-semibold text-slate-700">Front Cover Pan/Zoom</p>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-semibold text-slate-700">Front Cover Pan/Zoom</p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateProject((p) => ({
+                        ...p,
+                        frontTransform: { ...DEFAULT_TRANSFORM },
+                      }))
+                    }
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-indigo-700"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Reset
+                  </button>
+                </div>
                 <div className="grid grid-cols-3 gap-2">
                   <label className="space-y-0.5">
                     <span>Zoom ({activeProject.frontTransform.scale.toFixed(2)}×)</span>
@@ -3126,23 +3474,41 @@ export default function KdpBookStudioPage() {
                   Bake Optional Cover Typography &amp; Age Badge into PDF
                 </label>
                 {activeProject.coverText.enabled && (
-                  <label className="flex items-center gap-1.5">
-                    <span>Text Color:</span>
-                    <input
-                      type="color"
-                      value={activeProject.coverText.textColorHex}
-                      onChange={(e) =>
-                        updateProject((p) => ({
-                          ...p,
-                          coverText: {
-                            ...p.coverText,
-                            textColorHex: e.target.value,
-                          },
-                        }))
-                      }
-                      className="h-6 w-8 rounded border cursor-pointer"
-                    />
-                  </label>
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(activeProject.coverText.textBackdrop)}
+                        onChange={(e) =>
+                          updateProject((p) => ({
+                            ...p,
+                            coverText: {
+                              ...p.coverText,
+                              textBackdrop: e.target.checked,
+                            },
+                          }))
+                        }
+                      />
+                      <span>Smart contrast backdrop</span>
+                    </label>
+                    <label className="flex items-center gap-1.5">
+                      <span>Text Color:</span>
+                      <input
+                        type="color"
+                        value={activeProject.coverText.textColorHex}
+                        onChange={(e) =>
+                          updateProject((p) => ({
+                            ...p,
+                            coverText: {
+                              ...p.coverText,
+                              textColorHex: e.target.value,
+                            },
+                          }))
+                        }
+                        className="h-6 w-8 rounded border cursor-pointer"
+                      />
+                    </label>
+                  </div>
                 )}
               </div>
               {activeProject.coverText.enabled && (
@@ -3518,6 +3884,43 @@ export default function KdpBookStudioPage() {
             onClose={() => setRepairAsset(null)}
           />
         )}
+
+        {coverTouchUpTarget &&
+          (coverTouchUpTarget === "front"
+            ? activeProject.frontCover
+            : activeProject.backCover) && (
+            <CoverTouchUpModal
+              asset={
+                (coverTouchUpTarget === "front"
+                  ? activeProject.frontCover
+                  : activeProject.backCover)!
+              }
+              label={
+                coverTouchUpTarget === "front" ? "Front Cover" : "Back Cover"
+              }
+              targetWidthPx={Math.round(
+                (activeProject.trimWidthIn + wrap.bleedIn) * 300
+              )}
+              targetHeightPx={Math.round(
+                (activeProject.trimHeightIn + wrap.bleedIn * 2) * 300
+              )}
+              onSave={(updated) => {
+                updateProject((p) => ({
+                  ...p,
+                  ...(coverTouchUpTarget === "front"
+                    ? { frontCover: updated }
+                    : { backCover: updated }),
+                }));
+                setBanner({
+                  tone: "ok",
+                  text: `Saved touched-up ${
+                    coverTouchUpTarget === "front" ? "front" : "back"
+                  } cover (${updated.widthPx}×${updated.heightPx}px). Press Ctrl+Z to undo.`,
+                });
+              }}
+              onClose={() => setCoverTouchUpTarget(null)}
+            />
+          )}
 
         {showDuplicateModal && (
           <DuplicateInspectorModal
