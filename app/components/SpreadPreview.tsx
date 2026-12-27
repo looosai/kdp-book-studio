@@ -148,8 +148,31 @@ export function SpreadPreview({
           />
         )}
         {page.kind === "blank" && (
-          <div className="w-full h-full flex items-center justify-center text-[11px] uppercase tracking-widest text-slate-300">
-            Blank Reverse
+          <div
+            className={`w-full h-full flex flex-col items-center justify-center px-6 text-center ${
+              project.blankBackStyle === "dark"
+                ? "bg-slate-200 text-slate-600"
+                : "bg-white text-slate-300"
+            }`}
+          >
+            {project.blankBackStyle === "dark" ? (
+              <span className="text-[10px] font-medium tracking-wide">
+                Backing page to help reduce marker bleed-through
+              </span>
+            ) : project.blankBackStyle === "note" ? (
+              <>
+                <span className="text-[11px] uppercase tracking-widest text-slate-300">
+                  Blank Reverse
+                </span>
+                <span className="absolute bottom-7 inset-x-4 text-[9px] text-slate-400">
+                  Blank reverse page to help prevent marker bleed-through
+                </span>
+              </>
+            ) : (
+              <span className="text-[11px] uppercase tracking-widest">
+                Blank Reverse
+              </span>
+            )}
           </div>
         )}
         {page.kind === "matter" && (

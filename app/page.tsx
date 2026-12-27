@@ -17,6 +17,7 @@ import {
   FileJson,
   FileText,
   FolderKanban,
+  Frame,
   Grid3X3,
   GripVertical,
   ImagePlus,
@@ -130,6 +131,7 @@ import {
   runKdpApprovalGate,
   runQualityChecks,
   TRIM_PRESETS,
+  type BlankBackStyle,
   type BookAsset,
   type BookFormat,
   type BookProjectV2,
@@ -198,6 +200,7 @@ function makeStarterProject(
     paperStock: "white",
     bleedIn: 0.125,
     includeBlankBacks: true,
+    blankBackStyle: "plain",
     fullBleedArt: false,
     autoPadEvenPages: true,
     coverFitMode: "contain",
@@ -293,6 +296,8 @@ export default function KdpBookStudioPage() {
   const [busyLabel, setBusyLabel] = useState("");
   const [exportProgress, setExportProgress] = useState<number>(0);
   const [canCancelExport, setCanCancelExport] = useState(false);
+  const [normalizeBorderStyle, setNormalizeBorderStyle] =
+    useState<Exclude<BorderFrameStyle, "none">>("thin");
   const [banner, setBanner] = useState<{
     tone: "ok" | "warn";
     text: string;
@@ -933,6 +938,54 @@ export default function KdpBookStudioPage() {
       setBanner({
         tone: "ok",
         text: `Auto-fixed ${repairedMap.size} illustration(s) (cleaned gray tint, corner marks, safe margins & low-res upscale). Press Ctrl+Z to undo.`,
+      });
+    } finally {
+      setBusyLabel("");
+      setExportProgress(0);
+    }
+  }
+
+  async function handleNormalizeAllBorders() {
+    const targetProject = activeProject;
+    if (targetProject.pages.length === 0) return;
+
+    const reqW = Math.round(targetProject.trimWidthIn * 300);
+    const reqH = Math.round(targetProject.trimHeightIn * 300);
+    const chosenStyle = normalizeBorderStyle;
+
+    setBusyLabel("Normalizing page borders...");
+    setExportProgress(5);
+    const repairedMap = new Map<string, BookAsset>();
+    try {
+      for (let i = 0; i < targetProject.pages.length; i += 1) {
+        const asset = targetProject.pages[i];
+        setBusyLabel(`Normalizing border ${i + 1} of ${targetProject.pages.length}...`);
+        setExportProgress(Math.round(((i + 1) / targetProject.pages.length) * 100));
+        const fixed = await autoRepairBookAsset(asset, {
+          targetWidthPx: reqW,
+          targetHeightPx: reqH,
+          cleanGrayBackground: true,
+          removeCornerMark: true,
+          addSafeMargin: true,
+          upscaleIfLowRes: true,
+          stripOuterBorder: true,
+          normalizeToTargetFrame: true,
+          uniformBorderStyle: chosenStyle,
+        });
+        repairedMap.set(asset.id, fixed);
+      }
+      updateProjectForId(targetProject.id, (prev) => ({
+        ...prev,
+        pages: prev.pages.map((p) => repairedMap.get(p.id) || p),
+        cleanup: {
+          ...prev.cleanup,
+          // Prevent double borders on PDF export since uniform frames are now baked identically
+          borderStyle: "none",
+        },
+      }));
+      setBanner({
+        tone: "ok",
+        text: `Normalized borders across ${repairedMap.size} illustration(s) with one uniform "${chosenStyle}" frame at ${reqW}×${reqH}px (export border set to None to avoid double frames). Press Ctrl+Z to undo.`,
       });
     } finally {
       setBusyLabel("");
@@ -2091,6 +2144,33 @@ export default function KdpBookStudioPage() {
                       <Wand2 className="h-3.5 w-3.5" />
                       Fix All Images
                     </button>
+                    <div className="inline-flex items-center rounded-xl border border-sky-200 bg-sky-50 overflow-hidden">
+                      <select
+                        value={normalizeBorderStyle}
+                        onChange={(e) =>
+                          setNormalizeBorderStyle(
+                            e.target.value as Exclude<BorderFrameStyle, "none">
+                          )
+                        }
+                        aria-label="Uniform border style"
+                        className="bg-transparent text-sky-900 text-xs font-medium pl-2.5 pr-1 py-2 focus:outline-none border-r border-sky-200/80"
+                      >
+                        <option value="thin">Thin</option>
+                        <option value="double">Double</option>
+                        <option value="rounded">Rounded</option>
+                        <option value="bold">Bold</option>
+                      </select>
+                      <button
+                        type="button"
+                        disabled={Boolean(busyLabel)}
+                        onClick={() => void handleNormalizeAllBorders()}
+                        title="Strip uneven outer borders and apply one pixel-identical border + margin to every page"
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-sky-800 text-xs font-semibold hover:bg-sky-100 disabled:opacity-50"
+                      >
+                        <Frame className="h-3.5 w-3.5" />
+                        Normalize Borders
+                      </button>
+                    </div>
                     <button
                       type="button"
                       onClick={() => setTriageStartIndex(0)}
@@ -2387,6 +2467,31 @@ export default function KdpBookStudioPage() {
                   />
                   Blank reverse page after each art page
                 </label>
+                {activeProject.includeBlankBacks && (
+                  <label className="block pl-6 space-y-1 text-xs">
+                    <span className="font-medium text-slate-600">
+                      Reverse Page Style
+                    </span>
+                    <select
+                      value={activeProject.blankBackStyle || "plain"}
+                      onChange={(e) =>
+                        updateProject((p) => ({
+                          ...p,
+                          blankBackStyle: e.target.value as BlankBackStyle,
+                        }))
+                      }
+                      className="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white text-slate-800"
+                    >
+                      <option value="plain">Plain White (Standard)</option>
+                      <option value="note">
+                        White + Subtle Bleed-Through Note Footer
+                      </option>
+                      <option value="dark">
+                        Soft Gray Backing Sheet + Note
+                      </option>
+                    </select>
+                  </label>
+                )}
                 <label className="flex items-center gap-2.5 cursor-pointer">
                   <input
                     type="checkbox"

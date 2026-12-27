@@ -14,6 +14,7 @@ export type PaperStock = "white" | "cream" | "color" | "premium-color";
 export type BookFormat = "paperback" | "hardcover";
 export type CoverFitMode = "contain" | "cover";
 export type BorderFrameStyle = "none" | "thin" | "double" | "rounded" | "bold";
+export type BlankBackStyle = "plain" | "note" | "dark";
 export type MarketplaceCode = "US" | "UK" | "DE" | "FR" | "ES" | "IT" | "CA";
 export type ExportKind =
   | "Interior PDF"
@@ -193,6 +194,7 @@ export interface BookProjectV2 {
   paperStock: PaperStock;
   bleedIn: number;
   includeBlankBacks: boolean;
+  blankBackStyle: BlankBackStyle;
   fullBleedArt: boolean;
   autoPadEvenPages: boolean;
   coverFitMode: CoverFitMode;
@@ -348,6 +350,10 @@ export function normalizeProject(raw: Partial<BookProjectV2> & { id: string }): 
     paperStock: raw.paperStock ?? "white",
     bleedIn: raw.bleedIn ?? 0.125,
     includeBlankBacks: raw.includeBlankBacks ?? true,
+    blankBackStyle:
+      raw.blankBackStyle === "note" || raw.blankBackStyle === "dark"
+        ? raw.blankBackStyle
+        : "plain",
     fullBleedArt: raw.fullBleedArt ?? false,
     autoPadEvenPages: raw.autoPadEvenPages ?? true,
     coverFitMode: raw.coverFitMode ?? "contain",

@@ -217,4 +217,42 @@ describe("Compliance Scanner, Keywords, Duplicates & Score", () => {
     expect(findings.some((f) => f.id.startsWith("corner-mark-"))).toBe(true);
     expect(findings.some((f) => f.id === "min-pages-kdp" && f.detail.includes("11 more illustration"))).toBe(true);
   });
+
+  it("defaults blankBackStyle to plain and preserves note/dark variants", () => {
+    const def = normalizeProject({ id: "bb-default" });
+    expect(def.blankBackStyle).toBe("plain");
+
+    const note = normalizeProject({ id: "bb-note", blankBackStyle: "note" });
+    expect(note.blankBackStyle).toBe("note");
+
+    const dark = normalizeProject({ id: "bb-dark", blankBackStyle: "dark" });
+    expect(dark.blankBackStyle).toBe("dark");
+  });
+
+  it("keeps interior PDF page count consistent across blankBackStyle modes", async () => {
+    const { PDFDocument } = await import("pdf-lib");
+    const { buildInteriorPdfBytes } = await import("../app/lib/pdf-exporter");
+    // Valid 1x1 white PNG
+    const tinyPng =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ZkAAAAASUVORK5CYII=";
+    const asset = {
+      ...makeAsset("png1", "page-1.png", "p1"),
+      dataUrl: tinyPng,
+      widthPx: 1,
+      heightPx: 1,
+    };
+
+    for (const style of ["plain", "note", "dark"] as const) {
+      const p = normalizeProject({
+        id: `pdf-${style}`,
+        includeBlankBacks: true,
+        blankBackStyle: style,
+        pages: [asset],
+      });
+      const res = await buildInteriorPdfBytes(p, { imagesOnly: true });
+      expect(res.pageCount).toBe(2);
+      const parsed = await PDFDocument.load(res.bytes);
+      expect(parsed.getPageCount()).toBe(2);
+    }
+  });
 });

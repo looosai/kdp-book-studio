@@ -1,5 +1,5 @@
 import JSZip from "jszip";
-import { PDFDocument, StandardFonts, degrees, rgb, type PDFImage, type PDFPage } from "pdf-lib";
+import { PDFDocument, StandardFonts, degrees, rgb, type PDFFont, type PDFImage, type PDFPage } from "pdf-lib";
 import { processLineArtDataUrl } from "./image-tools";
 import { KDP_BARCODE_ZONE, buildKdpUploadSheetText } from "./kdp-math";
 import {
@@ -342,6 +342,52 @@ async function addThankYouPage(
   }
 }
 
+function addReverseBackingPage(
+  pdf: PDFDocument,
+  project: BookProjectV2,
+  pageW: number,
+  pageH: number,
+  noteFont?: PDFFont
+) {
+  const page = pdf.addPage([pageW, pageH]);
+  const style = project.blankBackStyle || "plain";
+  if (style === "plain") return;
+
+  if (style === "dark") {
+    page.drawRectangle({
+      x: 0,
+      y: 0,
+      width: pageW,
+      height: pageH,
+      color: rgb(0.88, 0.89, 0.91),
+    });
+    if (noteFont) {
+      const note = "Backing page to help reduce marker bleed-through";
+      const nw = noteFont.widthOfTextAtSize(note, 8.5);
+      page.drawText(note, {
+        x: Math.max(24, (pageW - nw) / 2),
+        y: pageH * 0.5,
+        size: 8.5,
+        font: noteFont,
+        color: rgb(0.45, 0.47, 0.52),
+      });
+    }
+    return;
+  }
+
+  if (style === "note" && noteFont) {
+    const note = "Blank reverse page to help prevent marker bleed-through";
+    const nw = noteFont.widthOfTextAtSize(note, 8);
+    page.drawText(note, {
+      x: Math.max(24, (pageW - nw) / 2),
+      y: 0.55 * PT_PER_INCH,
+      size: 8,
+      font: noteFont,
+      color: rgb(0.62, 0.64, 0.68),
+    });
+  }
+}
+
 function yieldToUi(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
@@ -386,10 +432,17 @@ export async function buildInteriorPdfBytes(
     (imagesOnly ? 0 : 4);
   let step = 0;
 
+  const reverseNoteFont =
+    project.includeBlankBacks && project.blankBackStyle && project.blankBackStyle !== "plain"
+      ? await pdf.embedFont(StandardFonts.Helvetica)
+      : undefined;
+
   if (!imagesOnly && project.matter?.includeBelongsTo) {
     onProgress?.(++step, totalSteps, "Adding 'This Book Belongs To' page...");
     await addBelongsToPage(pdf, project, pageW, pageH);
-    if (project.includeBlankBacks) pdf.addPage([pageW, pageH]);
+    if (project.includeBlankBacks) {
+      addReverseBackingPage(pdf, project, pageW, pageH, reverseNoteFont);
+    }
   }
 
   if (!imagesOnly && project.matter?.includeCopyright) {
@@ -400,7 +453,9 @@ export async function buildInteriorPdfBytes(
   if (!imagesOnly && project.matter?.includeColorTest) {
     onProgress?.(++step, totalSteps, "Adding color test swatch page...");
     await addColorTestPage(pdf, pageW, pageH);
-    if (project.includeBlankBacks) pdf.addPage([pageW, pageH]);
+    if (project.includeBlankBacks) {
+      addReverseBackingPage(pdf, project, pageW, pageH, reverseNoteFont);
+    }
   }
 
   for (let i = 0; i < pagesToRender.length; i += 1) {
@@ -436,7 +491,7 @@ export async function buildInteriorPdfBytes(
     });
 
     if (project.includeBlankBacks) {
-      pdf.addPage([pageW, pageH]);
+      addReverseBackingPage(pdf, project, pageW, pageH, reverseNoteFont);
     }
   }
 
@@ -872,6 +927,7 @@ export async function buildBackupZipBlob(
     paperStock: project.paperStock,
     bleedIn: project.bleedIn,
     includeBlankBacks: project.includeBlankBacks,
+    blankBackStyle: project.blankBackStyle || "plain",
     fullBleedArt: project.fullBleedArt,
     spineColorHex: project.spineColorHex,
     cleanup: project.cleanup,

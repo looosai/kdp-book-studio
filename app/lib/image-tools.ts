@@ -835,6 +835,7 @@ export interface AutoRepairOptions {
   upscaleIfLowRes?: boolean;
   thickenLines?: boolean;
   stripOuterBorder?: boolean;
+  normalizeToTargetFrame?: boolean;
   uniformBorderStyle?: BorderFrameStyle;
 }
 
@@ -852,8 +853,10 @@ function stripSourceBorderFrame(
     const idx = (y * w + x) * 4;
     return data[idx] * 0.299 + data[idx + 1] * 0.587 + data[idx + 2] * 0.114 < 120;
   };
-  const maxScanX = Math.round(w * 0.1);
-  const maxScanY = Math.round(h * 0.1);
+  const maxScanX = Math.round(w * 0.09);
+  const maxScanY = Math.round(h * 0.09);
+  const borderPadX = Math.max(4, Math.round(w * 0.003));
+  const borderPadY = Math.max(4, Math.round(h * 0.003));
 
   const rowDarkRatio = (y: number) => {
     let dark = 0;
@@ -882,16 +885,16 @@ function stripSourceBorderFrame(
   let right = w - 1;
 
   for (let y = 0; y < maxScanY; y += 1) {
-    if (rowDarkRatio(y) > 0.72) top = y + 6;
+    if (rowDarkRatio(y) > 0.72) top = y + borderPadY;
   }
   for (let y = h - 1; y >= h - maxScanY; y -= 1) {
-    if (rowDarkRatio(y) > 0.72) bottom = y - 6;
+    if (rowDarkRatio(y) > 0.72) bottom = y - borderPadY;
   }
   for (let x = 0; x < maxScanX; x += 1) {
-    if (colDarkRatio(x) > 0.72) left = x + 6;
+    if (colDarkRatio(x) > 0.72) left = x + borderPadX;
   }
   for (let x = w - 1; x >= w - maxScanX; x -= 1) {
-    if (colDarkRatio(x) > 0.72) right = x - 6;
+    if (colDarkRatio(x) > 0.72) right = x - borderPadX;
   }
 
   const sx = Math.max(0, Math.min(w - 10, left));
@@ -956,6 +959,7 @@ export async function autoRepairBookAsset(
     upscaleIfLowRes = true,
     thickenLines = false,
     stripOuterBorder = false,
+    normalizeToTargetFrame = false,
     uniformBorderStyle = "none",
   } = opts;
 
@@ -989,7 +993,10 @@ export async function autoRepairBookAsset(
   let outH = srcH;
   const needsUpscale =
     upscaleIfLowRes && Math.min(srcW, srcH) < Math.min(targetWidthPx, targetHeightPx) * 0.72;
-  if (needsUpscale) {
+  if (normalizeToTargetFrame) {
+    outW = Math.max(600, Math.min(3600, Math.round(targetWidthPx)));
+    outH = Math.max(600, Math.min(4200, Math.round(targetHeightPx)));
+  } else if (needsUpscale) {
     const factor = Math.min(
       2.5,
       Math.max(targetWidthPx / srcW, targetHeightPx / srcH)
@@ -1009,9 +1016,21 @@ export async function autoRepairBookAsset(
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
 
-  const padX = addSafeMargin || stripOuterBorder ? Math.round(outW * 0.06) : 0;
-  const padY = addSafeMargin || stripOuterBorder ? Math.round(outH * 0.06) : 0;
-  ctx.drawImage(srcCanvas, sx, sy, sw, sh, padX, padY, outW - padX * 2, outH - padY * 2);
+  const padX = addSafeMargin || stripOuterBorder || normalizeToTargetFrame ? Math.round(outW * 0.06) : 0;
+  const padY = addSafeMargin || stripOuterBorder || normalizeToTargetFrame ? Math.round(outH * 0.06) : 0;
+  const boxW = Math.max(1, outW - padX * 2);
+  const boxH = Math.max(1, outH - padY * 2);
+  if (normalizeToTargetFrame) {
+    // Preserve aspect ratio inside uniform margins so every page matches cleanly
+    const fitScale = Math.min(boxW / sw, boxH / sh);
+    const dw = sw * fitScale;
+    const dh = sh * fitScale;
+    const dx = padX + (boxW - dw) / 2;
+    const dy = padY + (boxH - dh) / 2;
+    ctx.drawImage(srcCanvas, sx, sy, sw, sh, dx, dy, dw, dh);
+  } else {
+    ctx.drawImage(srcCanvas, sx, sy, sw, sh, padX, padY, boxW, boxH);
+  }
 
   // Clean background tint & sharpen line art after resize
   if (cleanGrayBackground || needsUpscale) {
