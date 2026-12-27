@@ -309,20 +309,26 @@ export default function KdpBookStudioPage() {
       };
     }
 
-    getVerifiedSupabaseUser().then((user) => {
-      if (!active) return;
-      if (urlAuthError === "verification_failed") {
-        setAuthError(
-          "Email verification link expired or was invalid. Request a new email below."
-        );
-      } else if (urlAuthError === "missing_config") {
-        setAuthError(
-          "Supabase is not configured. Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY to .env.local and restart the dev server."
-        );
-      }
-      setCurrentUser(user);
-      setAuthReady(true);
-    });
+    getVerifiedSupabaseUser()
+      .then((user) => {
+        if (!active) return;
+        if (urlAuthError === "verification_failed") {
+          setAuthError(
+            "Email verification link expired or was invalid. Request a new email below."
+          );
+        } else if (urlAuthError === "missing_config") {
+          setAuthError(
+            "Supabase is not configured. Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY to .env.local and restart the dev server."
+          );
+        }
+        setCurrentUser(user);
+        setAuthReady(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        setCurrentUser(null);
+        setAuthReady(true);
+      });
 
     const supabase = createClient();
     const {
