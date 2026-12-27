@@ -145,6 +145,7 @@ import {
   type BorderFrameStyle,
   type BrandPreset,
   type CoverFitMode,
+  type CoverPdfQuality,
   type ExportKind,
   type PaperStock,
   type SectionId,
@@ -1247,7 +1248,15 @@ export default function KdpBookStudioPage() {
         mode === "upload" ? "Cover Upload PDF" : "Cover Proof PDF",
         1
       );
-      setBanner({ tone: "ok", text: `Exported ${filename}.` });
+      const sizeMb = (bytes.byteLength / (1024 * 1024)).toFixed(2);
+      const qLabel =
+        (targetProject.coverPdfQuality || "jpeg92") === "png"
+          ? "Lossless PNG"
+          : "JPEG 92%";
+      setBanner({
+        tone: "ok",
+        text: `Exported ${filename} (${sizeMb} MB • ${qLabel}).`,
+      });
     } catch (err) {
       setBanner({
         tone: "warn",
@@ -3648,7 +3657,7 @@ export default function KdpBookStudioPage() {
               </div>
             </div>
 
-            <div className="flex flex-wrap gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
                 disabled={Boolean(busyLabel)}
@@ -3671,6 +3680,22 @@ export default function KdpBookStudioPage() {
                 <FileCheck2 className="h-4 w-4" />
                 Export Proof PDF (Guides + Barcode)
               </button>
+              <label className="inline-flex items-center gap-2 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                <span className="font-medium">PDF Size:</span>
+                <select
+                  value={activeProject.coverPdfQuality || "jpeg92"}
+                  onChange={(e) =>
+                    updateProject((p) => ({
+                      ...p,
+                      coverPdfQuality: e.target.value as CoverPdfQuality,
+                    }))
+                  }
+                  className="bg-transparent font-semibold text-slate-800 focus:outline-none"
+                >
+                  <option value="jpeg92">Fast JPEG 92% (~1–2 MB, KDP Recommended)</option>
+                  <option value="png">Lossless PNG (~15–25 MB)</option>
+                </select>
+              </label>
             </div>
 
             <Cover3DMockup

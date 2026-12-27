@@ -72,6 +72,46 @@ async function embedDataUrl(
   return pdf.embedJpg(bytes);
 }
 
+/**
+ * Re-encodes a cover PNG/JPEG data URL to high-quality JPEG (default 92%) in browser
+ * environments so KDP wrap PDFs shrink from ~18 MB to ~1–2 MB with no visible print loss.
+ */
+async function reencodeCoverDataUrl(
+  dataUrl: string,
+  mimeType: "image/png" | "image/jpeg",
+  useJpeg92: boolean
+): Promise<{ dataUrl: string; mimeType: "image/png" | "image/jpeg" }> {
+  if (
+    !useJpeg92 ||
+    typeof document === "undefined" ||
+    typeof Image === "undefined"
+  ) {
+    return { dataUrl, mimeType };
+  }
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Cover decode failed"));
+      el.src = dataUrl;
+    });
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth || 1000;
+    canvas.height = img.naturalHeight || 1300;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return { dataUrl, mimeType };
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0);
+    return {
+      dataUrl: canvas.toDataURL("image/jpeg", 0.92),
+      mimeType: "image/jpeg",
+    };
+  } catch {
+    return { dataUrl, mimeType };
+  }
+}
+
 function fitRect(
   boxW: number,
   boxH: number,
@@ -547,13 +587,20 @@ export async function buildWrapCoverPdfBytes(
   const backPanelW = bleedPt + trimW;
   const frontPanelW = bleedPt + trimW;
 
+  const useJpeg92 = (project.coverPdfQuality || "jpeg92") !== "png";
+
   // Back cover extends across left, top, and bottom bleed edges and is clipped at the spine
   if (project.backCover) {
     onProgress?.(1, 3, "Embedding back cover (full bleed)...");
+    const preparedBack = await reencodeCoverDataUrl(
+      project.backCover.dataUrl,
+      project.backCover.mimeType,
+      useJpeg92
+    );
     const backImg = await embedDataUrl(
       pdf,
-      project.backCover.dataUrl,
-      project.backCover.mimeType
+      preparedBack.dataUrl,
+      preparedBack.mimeType
     );
     const rect = fitRect(
       backPanelW,
@@ -581,10 +628,15 @@ export async function buildWrapCoverPdfBytes(
   // Front cover extends across right, top, and bottom bleed edges and is clipped at the spine
   if (project.frontCover) {
     onProgress?.(2, 3, "Embedding front cover (full bleed)...");
+    const preparedFront = await reencodeCoverDataUrl(
+      project.frontCover.dataUrl,
+      project.frontCover.mimeType,
+      useJpeg92
+    );
     const frontImg = await embedDataUrl(
       pdf,
-      project.frontCover.dataUrl,
-      project.frontCover.mimeType
+      preparedFront.dataUrl,
+      preparedFront.mimeType
     );
     const rect = fitRect(
       frontPanelW,

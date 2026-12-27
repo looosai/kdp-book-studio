@@ -394,4 +394,9 @@ describe("Compliance Scanner, Keywords, Duplicates & Score", () => {
     expect(ids).toContain("placeholder-author");
     expect(ids).toContain("count-mismatch");
   });
+
+  it("defaults coverPdfQuality to jpeg92 and preserves png", () => {
+    expect(normalizeProject({ id: "q-def" }).coverPdfQuality).toBe("jpeg92");
+    expect(normalizeProject({ id: "q-png", coverPdfQuality: "png" }).coverPdfQuality).toBe("png");
+  });
 });

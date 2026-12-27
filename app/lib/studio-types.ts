@@ -13,6 +13,7 @@ export type SectionId =
 export type PaperStock = "white" | "cream" | "color" | "premium-color";
 export type BookFormat = "paperback" | "hardcover";
 export type CoverFitMode = "contain" | "cover";
+export type CoverPdfQuality = "jpeg92" | "png";
 export type BorderFrameStyle = "none" | "thin" | "double" | "rounded" | "bold";
 export type BlankBackStyle = "plain" | "note" | "dark";
 export type MarketplaceCode = "US" | "UK" | "DE" | "FR" | "ES" | "IT" | "CA";
@@ -200,6 +201,7 @@ export interface BookProjectV2 {
   fullBleedArt: boolean;
   autoPadEvenPages: boolean;
   coverFitMode: CoverFitMode;
+  coverPdfQuality: CoverPdfQuality;
   spineOverrideIn: string;
   spineText: string;
   spineColorHex: string;
@@ -360,6 +362,7 @@ export function normalizeProject(raw: Partial<BookProjectV2> & { id: string }): 
     fullBleedArt: raw.fullBleedArt ?? false,
     autoPadEvenPages: raw.autoPadEvenPages ?? true,
     coverFitMode: raw.coverFitMode ?? "cover",
+    coverPdfQuality: raw.coverPdfQuality === "png" ? "png" : "jpeg92",
     spineOverrideIn: raw.spineOverrideIn ?? "",
     spineText: raw.spineText ?? raw.title ?? "",
     spineColorHex: raw.spineColorHex ?? "#0f172a",
