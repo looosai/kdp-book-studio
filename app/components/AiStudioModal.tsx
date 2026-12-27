@@ -34,6 +34,7 @@ export function AiStudioModal({
   const [targetLang, setTargetLang] = useState<"Spanish" | "French" | "German" | "Italian">("Spanish");
   const [copied, setCopied] = useState(false);
   const [creditStatus, setCreditStatus] = useState<AiCreditStatus | null>(null);
+  const [modalNotice, setModalNotice] = useState<string>("");
 
   useEffect(() => {
     let active = true;
@@ -96,6 +97,11 @@ export function AiStudioModal({
         </div>
 
         <div className="flex-1 overflow-y-auto p-6 space-y-5 text-xs">
+          {modalNotice && (
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-medium text-indigo-900">
+              {modalNotice}
+            </div>
+          )}
           <label className="block space-y-1.5">
             <span className="font-semibold text-slate-700 flex items-center gap-1.5">
               <KeyRound className="h-3.5 w-3.5 text-indigo-600" />
@@ -122,11 +128,11 @@ export function AiStudioModal({
                     ...p,
                     listing: { ...p.listing, keywords: res.keywords },
                   }));
-                  onToast(
-                    res.usedFallback
-                      ? "Filled 7 KDP keywords (smart template)."
-                      : "Generated 7 AI-optimized KDP keywords!"
-                  );
+                  const msg = res.usedFallback
+                    ? "Filled 7 KDP keywords (smart template — server AI unavailable)."
+                    : "Generated 7 live Gemini AI keywords!";
+                  setModalNotice(msg);
+                  onToast(msg);
                 } finally {
                   setBusy("");
                   refreshCredits();
@@ -154,11 +160,11 @@ export function AiStudioModal({
                     ...p,
                     listing: { ...p.listing, descriptionHtml: res.html },
                   }));
-                  onToast(
-                    res.usedFallback
-                      ? "Updated HTML description (smart template)."
-                      : "Generated persuasive AI HTML description!"
-                  );
+                  const msg = res.usedFallback
+                    ? "Updated HTML description (smart template — server AI unavailable)."
+                    : "Generated persuasive live Gemini HTML description!";
+                  setModalNotice(msg);
+                  onToast(msg);
                 } finally {
                   setBusy("");
                   refreshCredits();

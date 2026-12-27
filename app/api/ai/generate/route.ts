@@ -84,7 +84,7 @@ export async function POST(request: Request) {
 
   try {
     const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(
         apiKey
       )}`,
       {
@@ -92,23 +92,31 @@ export async function POST(request: Request) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.7 },
         }),
       }
     );
     if (!res.ok) {
+      const errBody = await res.text().catch(() => "");
       if (admin && consumedUserId) {
         await admin.rpc("refund_ai_credit", { p_user_id: consumedUserId });
       }
       return NextResponse.json(
-        { ok: false, error: `Upstream Gemini API error (${res.status}).` },
+        {
+          ok: false,
+          error: `Upstream Gemini API error (${res.status}). ${errBody.slice(0, 180)}`.trim(),
+        },
         { status: 502 }
       );
     }
     const data = (await res.json()) as {
-      candidates?: { content?: { parts?: { text?: string }[] } }[];
+      candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
     };
-    const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "";
+    const parts = data.candidates?.[0]?.content?.parts ?? [];
+    const text = parts
+      .filter((p) => !p.thought && typeof p.text === "string")
+      .map((p) => p.text)
+      .join("")
+      .trim();
     if (!text) {
       if (admin && consumedUserId) {
         await admin.rpc("refund_ai_credit", { p_user_id: consumedUserId });

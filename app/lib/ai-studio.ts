@@ -53,7 +53,7 @@ async function callGeminiText(apiKey: string, prompt: string): Promise<string> {
   // 1. Prefer browser BYO key when explicitly provided
   if (apiKey.trim()) {
     const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(
         apiKey.trim()
       )}`,
       {
@@ -61,7 +61,6 @@ async function callGeminiText(apiKey: string, prompt: string): Promise<string> {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.7 },
         }),
       }
     );
@@ -69,11 +68,16 @@ async function callGeminiText(apiKey: string, prompt: string): Promise<string> {
       throw new Error(`Gemini API returned ${res.status}`);
     }
     const data = (await res.json()) as {
-      candidates?: { content?: { parts?: { text?: string }[] } }[];
+      candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
     };
-    const text = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
-    if (!text.trim()) throw new Error("Empty response from Gemini API.");
-    return text.trim();
+    const parts = data.candidates?.[0]?.content?.parts ?? [];
+    const text = parts
+      .filter((p) => !p.thought && typeof p.text === "string")
+      .map((p) => p.text)
+      .join("")
+      .trim();
+    if (!text) throw new Error("Empty response from Gemini API.");
+    return text;
   }
 
   // 2. Otherwise try optional server-side Next.js proxy route (/api/ai/generate)

@@ -35,6 +35,28 @@ export async function GET(request: Request) {
     .eq("id", user.id)
     .maybeSingle();
 
+  // Auto-provision row if the table exists but this user hasn't been backfilled yet
+  if (!data) {
+    const { data: created, error: insErr } = await admin
+      .from("user_profiles")
+      .upsert(
+        { id: user.id, plan: "free", ai_credits: 10 },
+        { onConflict: "id", ignoreDuplicates: true }
+      )
+      .select("plan, ai_credits")
+      .maybeSingle();
+
+    if (!insErr && created) {
+      return NextResponse.json({
+        ok: true,
+        signedIn: true,
+        serverKeyReady,
+        plan: created.plan ?? "free",
+        credits: typeof created.ai_credits === "number" ? created.ai_credits : null,
+      });
+    }
+  }
+
   return NextResponse.json({
     ok: true,
     signedIn: true,
