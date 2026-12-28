@@ -132,6 +132,18 @@ export async function analyzeImageDataUrl(dataUrl: string): Promise<{
       const idx = (y * scanW + x) * 4;
       return d[idx] > 246 && d[idx + 1] > 246 && d[idx + 2] > 246;
     };
+    const hasNearbyBlackInk = (cx: number, cy: number) => {
+      for (let dy = -2; dy <= 2; dy += 1) {
+        const ny = cy + dy;
+        if (ny < 0 || ny >= scanH) continue;
+        for (let dx = -2; dx <= 2; dx += 1) {
+          const nx = cx + dx;
+          if (nx < 0 || nx >= scanW) continue;
+          if (pixelLum(nx, ny) < 120) return true;
+        }
+      }
+      return false;
+    };
 
     for (let y = 0; y < scanH; y += 1) {
       for (let x = 0; x < scanW; x += 1) {
@@ -173,8 +185,10 @@ export async function analyzeImageDataUrl(dataUrl: string): Promise<{
         }
         if (x >= cornerX0 && x <= cornerX1 && y >= cornerY0 && y <= cornerY1) {
           cornerTotal += 1;
-          // Faint gray AI corner sparkle/watermark signature
-          if (lum >= 182 && lum <= 246) cornerFaintGray += 1;
+          // Only count ISOLATED faint gray pixels (not anti-aliased edges of black grass/flowers!)
+          if (lum >= 182 && lum <= 246 && !hasNearbyBlackInk(x, y)) {
+            cornerFaintGray += 1;
+          }
         }
       }
     }
@@ -206,7 +220,7 @@ export async function analyzeImageDataUrl(dataUrl: string): Promise<{
       rightDarkRatio,
       hasWhiteBleedEdge: minDark < 0.005,
       hasSolidWhiteBorder: maxEdgeWhite > 0.96,
-      hasCornerMark: cornerFaintGrayRatio > 0.018,
+      hasCornerMark: cornerFaintGrayRatio > 0.022,
       cornerFaintGrayRatio,
     },
   };

@@ -907,24 +907,10 @@ export default function KdpBookStudioPage() {
     const targetProject = activeProject;
     const reqW = Math.round(targetProject.trimWidthIn * 300);
     const reqH = Math.round(targetProject.trimHeightIn * 300);
-    const flagged = targetProject.pages.filter((p) => {
-      const dpi = getEffectiveDpi(
-        p,
-        targetProject.trimWidthIn,
-        targetProject.trimHeightIn,
-        targetProject.fullBleedArt,
-        targetProject.bleedIn
-      );
-      return (
-        Boolean(p.marginScan?.hasCornerMark) ||
-        Boolean(p.marginScan?.hasSafeMarginIntrusion && !targetProject.fullBleedArt) ||
-        (dpi > 0 && dpi < 240)
-      );
-    });
-    const targets = flagged.length > 0 ? flagged : targetProject.pages;
+    const targets = targetProject.pages;
     if (targets.length === 0) return;
 
-    setBusyLabel("Repairing illustrations...");
+    setBusyLabel("Repairing all illustrations...");
     setExportProgress(5);
     const repairedMap = new Map<string, BookAsset>();
     try {
@@ -937,9 +923,8 @@ export default function KdpBookStudioPage() {
           targetHeightPx: reqH,
           cleanGrayBackground: true,
           removeCornerMark: true,
-          addSafeMargin: Boolean(
-            asset.marginScan?.hasSafeMarginIntrusion && !targetProject.fullBleedArt
-          ),
+          // Keep existing page frame size uniform; use Normalize Borders to strip & resize frames
+          addSafeMargin: false,
           upscaleIfLowRes: true,
         });
         repairedMap.set(asset.id, fixed);
@@ -950,7 +935,7 @@ export default function KdpBookStudioPage() {
       }));
       setBanner({
         tone: "ok",
-        text: `Auto-fixed ${repairedMap.size} illustration(s) (cleaned gray tint, corner marks, safe margins & low-res upscale). Press Ctrl+Z to undo.`,
+        text: `Auto-fixed all ${repairedMap.size} illustration(s) (cleaned gray tint, corner marks & low-res upscale). Use Normalize Borders to equalize frame sizes. Press Ctrl+Z to undo.`,
       });
     } finally {
       setBusyLabel("");
