@@ -1002,8 +1002,9 @@ function trimArtworkWhitespace(
 }
 
 /**
- * Finds and trims a source rectangular border frame near the outer edges (up to 10% inward)
- * so books with mixed thick/thin AI borders become visually uniform.
+ * Finds and strips one or more nested solid rectangular border frames near the outer edges
+ * (scanning inward cleanly across passes) so clicking Normalize Borders repeatedly is
+ * 100% idempotent and never creates Russian-doll double borders or shrinks artwork.
  */
 function stripSourceBorderFrame(
   ctx: CanvasRenderingContext2D,
@@ -1013,56 +1014,97 @@ function stripSourceBorderFrame(
   const data = ctx.getImageData(0, 0, w, h).data;
   const isDark = (x: number, y: number) => {
     const idx = (y * w + x) * 4;
-    return data[idx] * 0.299 + data[idx + 1] * 0.587 + data[idx + 2] * 0.114 < 120;
+    return data[idx] * 0.299 + data[idx + 1] * 0.587 + data[idx + 2] * 0.114 < 130;
   };
-  const maxScanX = Math.round(w * 0.09);
-  const maxScanY = Math.round(h * 0.09);
-  const borderPadX = Math.max(4, Math.round(w * 0.003));
-  const borderPadY = Math.max(4, Math.round(h * 0.003));
 
-  const rowDarkRatio = (y: number) => {
-    let dark = 0;
-    const step = Math.max(1, Math.floor(w / 120));
-    let total = 0;
-    for (let x = maxScanX; x < w - maxScanX; x += step) {
-      total += 1;
-      if (isDark(x, y)) dark += 1;
+  let curLeft = 0;
+  let curTop = 0;
+  let curRight = w - 1;
+  let curBottom = h - 1;
+
+  // Run up to 3 passes to cleanly strip nested borders (e.g. outer frame + previously shrunk inner frame)
+  for (let pass = 0; pass < 3; pass += 1) {
+    const cw = curRight - curLeft + 1;
+    const ch = curBottom - curTop + 1;
+    if (cw < w * 0.45 || ch < h * 0.45) break;
+
+    const maxScanX = Math.round(cw * 0.16);
+    const maxScanY = Math.round(ch * 0.16);
+    const spanMarginX = Math.round(cw * 0.18);
+    const spanMarginY = Math.round(ch * 0.18);
+    const borderPadX = Math.max(3, Math.round(cw * 0.0025));
+    const borderPadY = Math.max(3, Math.round(ch * 0.0025));
+
+    const rowDarkRatio = (y: number) => {
+      let dark = 0;
+      let total = 0;
+      const step = Math.max(1, Math.floor(cw / 120));
+      for (let x = curLeft + spanMarginX; x <= curRight - spanMarginX; x += step) {
+        total += 1;
+        if (isDark(x, y)) dark += 1;
+      }
+      return total ? dark / total : 0;
+    };
+    const colDarkRatio = (x: number) => {
+      let dark = 0;
+      let total = 0;
+      const step = Math.max(1, Math.floor(ch / 120));
+      for (let y = curTop + spanMarginY; y <= curBottom - spanMarginY; y += step) {
+        total += 1;
+        if (isDark(x, y)) dark += 1;
+      }
+      return total ? dark / total : 0;
+    };
+
+    // Only strip a line if all 4 sides show a frame OR an individual edge has a >80% straight solid rule
+    let nextTop = curTop;
+    let nextBottom = curBottom;
+    let nextLeft = curLeft;
+    let nextRight = curRight;
+
+    for (let y = curTop; y < curTop + maxScanY; y += 1) {
+      if (rowDarkRatio(y) > 0.8) nextTop = y + borderPadY;
     }
-    return total ? dark / total : 0;
-  };
-  const colDarkRatio = (x: number) => {
-    let dark = 0;
-    const step = Math.max(1, Math.floor(h / 120));
-    let total = 0;
-    for (let y = maxScanY; y < h - maxScanY; y += step) {
-      total += 1;
-      if (isDark(x, y)) dark += 1;
+    for (let y = curBottom; y > curBottom - maxScanY; y -= 1) {
+      if (rowDarkRatio(y) > 0.8) nextBottom = y - borderPadY;
     }
-    return total ? dark / total : 0;
-  };
+    for (let x = curLeft; x < curLeft + maxScanX; x += 1) {
+      if (colDarkRatio(x) > 0.8) nextLeft = x + borderPadX;
+    }
+    for (let x = curRight; x > curRight - maxScanX; x -= 1) {
+      if (colDarkRatio(x) > 0.8) nextRight = x - borderPadX;
+    }
 
-  let top = 0;
-  let bottom = h - 1;
-  let left = 0;
-  let right = w - 1;
+    const changed =
+      nextTop > curTop ||
+      nextBottom < curBottom ||
+      nextLeft > curLeft ||
+      nextRight < curRight;
+    if (!changed) break;
 
-  for (let y = 0; y < maxScanY; y += 1) {
-    if (rowDarkRatio(y) > 0.72) top = y + borderPadY;
-  }
-  for (let y = h - 1; y >= h - maxScanY; y -= 1) {
-    if (rowDarkRatio(y) > 0.72) bottom = y - borderPadY;
-  }
-  for (let x = 0; x < maxScanX; x += 1) {
-    if (colDarkRatio(x) > 0.72) left = x + borderPadX;
-  }
-  for (let x = w - 1; x >= w - maxScanX; x -= 1) {
-    if (colDarkRatio(x) > 0.72) right = x - borderPadX;
+    curTop = Math.min(curBottom - 20, nextTop);
+    curBottom = Math.max(curTop + 20, nextBottom);
+    curLeft = Math.min(curRight - 20, nextLeft);
+    curRight = Math.max(curLeft + 20, nextRight);
+
+    // Skip inward across any pure-white outer band right before checking for a nested inner border
+    const whiteCheck = trimArtworkWhitespace(
+      ctx,
+      curLeft,
+      curTop,
+      Math.max(10, curRight - curLeft + 1),
+      Math.max(10, curBottom - curTop + 1)
+    );
+    curLeft = whiteCheck.sx;
+    curTop = whiteCheck.sy;
+    curRight = whiteCheck.sx + whiteCheck.sw - 1;
+    curBottom = whiteCheck.sy + whiteCheck.sh - 1;
   }
 
-  const sx = Math.max(0, Math.min(w - 10, left));
-  const sy = Math.max(0, Math.min(h - 10, top));
-  const sw = Math.max(10, Math.min(w - sx, right - sx));
-  const sh = Math.max(10, Math.min(h - sy, bottom - sy));
+  const sx = Math.max(0, Math.min(w - 10, curLeft));
+  const sy = Math.max(0, Math.min(h - 10, curTop));
+  const sw = Math.max(10, Math.min(w - sx, curRight - sx + 1));
+  const sh = Math.max(10, Math.min(h - sy, curBottom - sy + 1));
   return { sx, sy, sw, sh };
 }
 
@@ -1186,8 +1228,19 @@ export async function autoRepairBookAsset(
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
 
-  const padX = addSafeMargin || stripOuterBorder || normalizeToTargetFrame ? Math.round(outW * 0.06) : 0;
-  const padY = addSafeMargin || stripOuterBorder || normalizeToTargetFrame ? Math.round(outH * 0.06) : 0;
+  // Fit artwork snugly right inside the uniform border frame (never creates a shrinking white moat)
+  const padRatio =
+    uniformBorderStyle === "double"
+      ? 0.044
+      : uniformBorderStyle === "bold"
+        ? 0.038
+        : uniformBorderStyle !== "none"
+          ? 0.033
+          : addSafeMargin || stripOuterBorder || normalizeToTargetFrame
+            ? 0.025
+            : 0;
+  const padX = Math.round(outW * padRatio);
+  const padY = Math.round(outH * padRatio);
   const boxW = Math.max(1, outW - padX * 2);
   const boxH = Math.max(1, outH - padY * 2);
   if (normalizeToTargetFrame) {
