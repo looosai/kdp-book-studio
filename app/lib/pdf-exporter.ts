@@ -489,6 +489,9 @@ export async function buildInteriorPdfBytes(
     project.includeBlankBacks && project.blankBackStyle && project.blankBackStyle !== "plain"
       ? await pdf.embedFont(StandardFonts.Helvetica)
       : undefined;
+  const captionFont = project.stampPageCaptions
+    ? await pdf.embedFont(StandardFonts.HelveticaBold)
+    : undefined;
 
   if (!imagesOnly && project.matter?.includeBelongsTo) {
     onProgress?.(++step, totalSteps, "Adding 'This Book Belongs To' page...");
@@ -533,15 +536,30 @@ export async function buildInteriorPdfBytes(
     const page: PDFPage = pdf.addPage([pageW, pageH]);
     const embedded = await embedDataUrl(pdf, processedUrl, asset.mimeType);
     const boxW = Math.max(1, pageW - marginPt * 2);
-    const boxH = Math.max(1, pageH - marginPt * 2);
+    const captionText = project.stampPageCaptions ? (asset.caption || "").trim() : "";
+    const captionSpace = captionText ? 26 : 0;
+    const boxH = Math.max(1, pageH - marginPt * 2 - captionSpace);
     const rect = fitRect(boxW, boxH, embedded.width, embedded.height, "contain");
 
     page.drawImage(embedded, {
       x: marginPt + rect.x,
-      y: marginPt + rect.y,
+      y: marginPt + captionSpace + rect.y,
       width: rect.width,
       height: rect.height,
     });
+
+    if (captionText && captionFont) {
+      const label = captionText.toUpperCase().slice(0, 42);
+      const size = 13;
+      const lw = captionFont.widthOfTextAtSize(label, size);
+      page.drawText(label, {
+        x: Math.max(marginPt, (pageW - lw) / 2),
+        y: Math.max(18, marginPt + 6),
+        size,
+        font: captionFont,
+        color: rgb(0.08, 0.08, 0.1),
+      });
+    }
 
     if (project.includeBlankBacks) {
       addReverseBackingPage(pdf, project, pageW, pageH, reverseNoteFont);

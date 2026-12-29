@@ -11,11 +11,13 @@ import {
   Cloud,
   CopyCheck,
   Download,
+  Eraser,
   Eye,
   FileArchive,
   FileCheck2,
   FileJson,
   FileText,
+  FlipHorizontal2,
   FolderKanban,
   Frame,
   Grid3X3,
@@ -92,6 +94,7 @@ import {
   buildProjectBundleBlob,
   extractDominantColorHex,
   fileToBookAsset,
+  flipBookAssetHorizontal,
   generateMatchingBackCoverAsset,
   importAssetsFromZip,
   naturalCompare,
@@ -131,6 +134,7 @@ import {
   analyzeCoverIssues,
   computeWrapDimensions,
   findDuplicatePairs,
+  getComplexityLevel,
   getContrastTextColor,
   getCoverEffectiveDpi,
   getEffectiveDpi,
@@ -311,6 +315,11 @@ export default function KdpBookStudioPage() {
   const [normalizeBorderStyle, setNormalizeBorderStyle] =
     useState<Exclude<BorderFrameStyle, "none">>("thin");
   const [autoCenterArtwork, setAutoCenterArtwork] = useState(true);
+  const [boldKidsLines, setBoldKidsLines] = useState(false);
+  const [pageFilter, setPageFilter] = useState<
+    "all" | "approved" | "skipped" | "flagged" | "duplicates"
+  >("all");
+  const [compactGrid, setCompactGrid] = useState(false);
   const [banner, setBanner] = useState<{
     tone: "ok" | "warn";
     text: string;
@@ -926,6 +935,7 @@ export default function KdpBookStudioPage() {
           // Keep existing page frame size uniform; use Normalize Borders to strip & resize frames
           addSafeMargin: false,
           upscaleIfLowRes: true,
+          thickenLines: boldKidsLines,
         });
         repairedMap.set(asset.id, fixed);
       }
@@ -935,7 +945,9 @@ export default function KdpBookStudioPage() {
       }));
       setBanner({
         tone: "ok",
-        text: `Auto-fixed all ${repairedMap.size} illustration(s) (cleaned gray tint, corner marks & low-res upscale). Use Normalize Borders to equalize frame sizes. Press Ctrl+Z to undo.`,
+        text: `Auto-fixed all ${repairedMap.size} illustration(s) (cleaned gray tint, corner marks, low-res upscale${
+          boldKidsLines ? ", thickened outlines" : ""
+        }). Use Normalize Borders to equalize frame sizes. Press Ctrl+Z to undo.`,
       });
     } finally {
       setBusyLabel("");
@@ -998,6 +1010,33 @@ export default function KdpBookStudioPage() {
       pages: [...prev.pages].sort((a, b) => naturalCompare(a.name, b.name)),
     }));
     setBanner({ tone: "ok", text: "Sorted illustrations naturally by filename." });
+  }
+
+  function sortPagesByComplexity() {
+    updateProject((prev) => ({
+      ...prev,
+      pages: [...prev.pages].sort(
+        (a, b) => (a.marginScan?.inkDensity ?? 0.5) - (b.marginScan?.inkDensity ?? 0.5)
+      ),
+    }));
+    setBanner({
+      tone: "ok",
+      text: "Sorted illustrations from Simple → Detailed (press Ctrl+Z to undo).",
+    });
+  }
+
+  async function handleFlipPageHorizontal(asset: BookAsset) {
+    setBusyLabel(`Flipping ${asset.name}...`);
+    try {
+      const flipped = await flipBookAssetHorizontal(asset);
+      replacePageAsset(asset.id, flipped);
+      setBanner({
+        tone: "ok",
+        text: `Flipped "${asset.name}" horizontally. Press Ctrl+Z to undo.`,
+      });
+    } finally {
+      setBusyLabel("");
+    }
   }
 
   function reversePagesOrder() {
@@ -2221,16 +2260,30 @@ export default function KdpBookStudioPage() {
               <div className="flex flex-wrap gap-2">
                 {activeProject.pages.length > 0 && (
                   <>
-                    <button
-                      type="button"
-                      disabled={Boolean(busyLabel)}
-                      onClick={() => void handleAutoFixFlaggedImages()}
-                      title="Clean gray tints, erase corner marks, add safe margins, and upscale low-res pages"
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-fuchsia-200 bg-fuchsia-50 text-fuchsia-800 text-xs font-semibold hover:bg-fuchsia-100 disabled:opacity-50"
-                    >
-                      <Wand2 className="h-3.5 w-3.5" />
-                      Fix All Images
-                    </button>
+                    <div className="inline-flex items-center rounded-xl border border-fuchsia-200 bg-fuchsia-50 overflow-hidden">
+                      <label
+                        title="Slightly thicken thin/fragile AI outlines across all pages (great for Ages 3–5)"
+                        className="inline-flex items-center gap-1 px-2.5 py-2 text-[11px] font-medium text-fuchsia-900 border-r border-fuchsia-200/80 cursor-pointer select-none"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={boldKidsLines}
+                          onChange={(e) => setBoldKidsLines(e.target.checked)}
+                          className="accent-fuchsia-600"
+                        />
+                        Bold
+                      </label>
+                      <button
+                        type="button"
+                        disabled={Boolean(busyLabel)}
+                        onClick={() => void handleAutoFixFlaggedImages()}
+                        title="Clean gray tints, erase corner marks, and upscale low-res pages across the whole book"
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-fuchsia-800 text-xs font-semibold hover:bg-fuchsia-100 disabled:opacity-50"
+                      >
+                        <Wand2 className="h-3.5 w-3.5" />
+                        Fix All Images
+                      </button>
+                    </div>
                     <div className="inline-flex items-center rounded-xl border border-sky-200 bg-sky-50 overflow-hidden">
                       <select
                         value={normalizeBorderStyle}
@@ -2298,6 +2351,14 @@ export default function KdpBookStudioPage() {
                     >
                       <SortAsc className="h-3.5 w-3.5" />
                       Sort
+                    </button>
+                    <button
+                      type="button"
+                      onClick={sortPagesByComplexity}
+                      title="Sort pages from Simple (few lines) to Detailed (dense scenes)"
+                      className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-medium hover:bg-slate-50"
+                    >
+                      Easy → Hard
                     </button>
                     <button
                       type="button"
@@ -2418,105 +2479,259 @@ export default function KdpBookStudioPage() {
               </p>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
-              {activeProject.pages.map((page, idx) => {
-                const checked = selectedIds.includes(page.id);
+            {activeProject.pages.length > 0 && (() => {
+              const dupIndices = new Set<number>();
+              duplicatePairs.forEach((d) => {
+                dupIndices.add(d.indexA);
+                dupIndices.add(d.indexB);
+              });
+              const isFlagged = (p: BookAsset) => {
                 const dpi = getEffectiveDpi(
-                  page,
+                  p,
                   activeProject.trimWidthIn,
                   activeProject.trimHeightIn,
                   activeProject.fullBleedArt,
                   activeProject.bleedIn
                 );
-                const marginWarn =
-                  page.marginScan?.hasSafeMarginIntrusion &&
-                  !activeProject.fullBleedArt;
                 return (
-                  <div
-                    key={page.id}
-                    draggable
-                    onDragStart={() => setDragIndex(idx)}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      setDropTargetIndex(idx);
-                    }}
-                    onDragLeave={() => {
-                      if (dropTargetIndex === idx) setDropTargetIndex(null);
-                    }}
-                    onDrop={() => {
-                      if (dragIndex !== null) reorderPages(dragIndex, idx);
-                      setDragIndex(null);
-                      setDropTargetIndex(null);
-                    }}
-                    className={`border rounded-2xl p-3 space-y-2 bg-slate-50 transition ${
-                      highlightPage === idx ? "ring-2 ring-indigo-600" : ""
-                    } ${
-                      dropTargetIndex === idx
-                        ? "border-indigo-500 ring-2 ring-indigo-300"
-                        : "border-slate-200"
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setTriageStartIndex(idx)}
-                      className="relative w-full aspect-[3/4] bg-white border border-slate-200 rounded-xl overflow-hidden block group"
-                    >
-                      <img
-                        src={page.dataUrl}
-                        alt={page.name}
-                        className="w-full h-full object-contain"
-                      />
-                      {marginWarn && (
-                        <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-amber-500/90 text-white text-[10px] font-semibold">
-                          Edge
-                        </span>
-                      )}
-                      {page.marginScan?.hasCornerMark && (
-                        <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-fuchsia-600/90 text-white text-[10px] font-semibold">
-                          Mark
-                        </span>
-                      )}
-                      {dpi > 0 && dpi < 240 && (
-                        <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-rose-600/90 text-white text-[10px] font-semibold">
-                          {dpi} DPI
-                        </span>
-                      )}
-                    </button>
-                    <div className="flex items-center justify-between text-xs gap-1">
-                      <label className="flex items-center gap-1.5 font-semibold cursor-pointer">
-                        <GripVertical className="h-3.5 w-3.5 text-slate-400" />
+                  Boolean(p.marginScan?.hasCornerMark) ||
+                  Boolean(p.marginScan?.hasSafeMarginIntrusion && !activeProject.fullBleedArt) ||
+                  (dpi > 0 && dpi < 240)
+                );
+              };
+              const flaggedCount = activeProject.pages.filter(isFlagged).length;
+              const skippedCount = activeProject.pages.filter((p) => !p.approved).length;
+              const indexedPages = activeProject.pages
+                .map((page, idx) => ({ page, idx }))
+                .filter(({ page, idx }) => {
+                  if (pageFilter === "approved") return page.approved;
+                  if (pageFilter === "skipped") return !page.approved;
+                  if (pageFilter === "flagged") return isFlagged(page);
+                  if (pageFilter === "duplicates") return dupIndices.has(idx);
+                  return true;
+                });
+
+              return (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          ["all", `All (${activeProject.pages.length})`],
+                          ["approved", `Approved (${approvedCount})`],
+                          ["skipped", `Skipped (${skippedCount})`],
+                          ["flagged", `Flagged (${flaggedCount})`],
+                          ["duplicates", `Duplicates (${dupIndices.size})`],
+                        ] as const
+                      ).map(([key, label]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => setPageFilter(key)}
+                          className={`px-2.5 py-1 rounded-full font-semibold transition ${
+                            pageFilter === key
+                              ? "bg-indigo-600 text-white"
+                              : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer select-none">
                         <input
                           type="checkbox"
-                          checked={checked}
+                          checked={Boolean(activeProject.stampPageCaptions)}
                           onChange={(e) =>
-                            setSelectedIds((prev) =>
-                              e.target.checked
-                                ? [...prev, page.id]
-                                : prev.filter((id) => id !== page.id)
-                            )
+                            updateProject((p) => ({
+                              ...p,
+                              stampPageCaptions: e.target.checked,
+                            }))
                           }
+                          className="accent-indigo-600"
                         />
-                        P.{idx + 1}
+                        Stamp Captions in PDF
                       </label>
                       <button
                         type="button"
-                        onClick={() => togglePageApproval(page.id)}
-                        className={`px-2 py-0.5 rounded-md font-medium transition ${
-                          page.approved
-                            ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
-                            : "bg-slate-200 text-slate-600 hover:bg-slate-300"
-                        }`}
+                        onClick={() => void handleExportZip()}
+                        title="Download a backup ZIP of all illustrations before batch editing"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 font-medium hover:bg-slate-50"
                       >
-                        {page.approved ? "Approved" : "Skipped"}
+                        <FileArchive className="h-3.5 w-3.5" />
+                        Backup ZIP
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCompactGrid((v) => !v)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 font-medium hover:bg-slate-50"
+                      >
+                        <Grid3X3 className="h-3.5 w-3.5" />
+                        {compactGrid ? "Large Grid" : "Compact Grid"}
                       </button>
                     </div>
-                    <p className="text-[11px] text-slate-500 truncate">
-                      {page.widthPx}×{page.heightPx}px • ~{dpi} DPI
-                    </p>
                   </div>
-                );
-              })}
-            </div>
+
+                  <div
+                    className={`grid gap-3 ${
+                      compactGrid
+                        ? "grid-cols-3 sm:grid-cols-4 md:grid-cols-6"
+                        : "grid-cols-2 sm:grid-cols-3 md:grid-cols-4"
+                    }`}
+                  >
+                    {indexedPages.map(({ page, idx }) => {
+                      const checked = selectedIds.includes(page.id);
+                      const dpi = getEffectiveDpi(
+                        page,
+                        activeProject.trimWidthIn,
+                        activeProject.trimHeightIn,
+                        activeProject.fullBleedArt,
+                        activeProject.bleedIn
+                      );
+                      const marginWarn =
+                        page.marginScan?.hasSafeMarginIntrusion &&
+                        !activeProject.fullBleedArt;
+                      const complexity = getComplexityLevel(page.marginScan?.inkDensity);
+                      return (
+                        <div
+                          key={page.id}
+                          draggable
+                          onDragStart={() => setDragIndex(idx)}
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            setDropTargetIndex(idx);
+                          }}
+                          onDragLeave={() => {
+                            if (dropTargetIndex === idx) setDropTargetIndex(null);
+                          }}
+                          onDrop={() => {
+                            if (dragIndex !== null) reorderPages(dragIndex, idx);
+                            setDragIndex(null);
+                            setDropTargetIndex(null);
+                          }}
+                          className={`border rounded-2xl p-2.5 space-y-2 bg-slate-50 transition ${
+                            highlightPage === idx ? "ring-2 ring-indigo-600" : ""
+                          } ${
+                            dropTargetIndex === idx
+                              ? "border-indigo-500 ring-2 ring-indigo-300"
+                              : "border-slate-200"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setTriageStartIndex(idx)}
+                            className="relative w-full aspect-[3/4] bg-white border border-slate-200 rounded-xl overflow-hidden block group"
+                          >
+                            <img
+                              src={page.dataUrl}
+                              alt={page.name}
+                              className="w-full h-full object-contain"
+                            />
+                            {marginWarn && (
+                              <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-amber-500/90 text-white text-[10px] font-semibold">
+                                Edge
+                              </span>
+                            )}
+                            {page.marginScan?.hasCornerMark && (
+                              <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-fuchsia-600/90 text-white text-[10px] font-semibold">
+                                Mark
+                              </span>
+                            )}
+                            {dpi > 0 && dpi < 240 && (
+                              <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-rose-600/90 text-white text-[10px] font-semibold">
+                                {dpi} DPI
+                              </span>
+                            )}
+                            {complexity && !compactGrid && (
+                              <span
+                                className={`absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide ${
+                                  complexity === "simple"
+                                    ? "bg-emerald-100/95 text-emerald-800"
+                                    : complexity === "medium"
+                                      ? "bg-sky-100/95 text-sky-800"
+                                      : "bg-violet-100/95 text-violet-800"
+                                }`}
+                              >
+                                {complexity}
+                              </span>
+                            )}
+                          </button>
+                          <div className="flex items-center justify-between text-xs gap-1">
+                            <label className="flex items-center gap-1 font-semibold cursor-pointer">
+                              <GripVertical className="h-3 w-3 text-slate-400" />
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) =>
+                                  setSelectedIds((prev) =>
+                                    e.target.checked
+                                      ? [...prev, page.id]
+                                      : prev.filter((id) => id !== page.id)
+                                  )
+                                }
+                              />
+                              P.{idx + 1}
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => togglePageApproval(page.id)}
+                              className={`px-1.5 py-0.5 rounded-md font-medium text-[11px] transition ${
+                                page.approved
+                                  ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                                  : "bg-slate-200 text-slate-600 hover:bg-slate-300"
+                              }`}
+                            >
+                              {page.approved ? "Approved" : "Skipped"}
+                            </button>
+                          </div>
+                          {activeProject.stampPageCaptions && (
+                            <input
+                              type="text"
+                              value={page.caption || ""}
+                              placeholder="Caption (e.g. LION)"
+                              onChange={(e) =>
+                                replacePageAsset(page.id, {
+                                  ...page,
+                                  caption: e.target.value,
+                                })
+                              }
+                              className="w-full px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-medium uppercase"
+                            />
+                          )}
+                          <div className="flex items-center justify-between gap-1 text-[10px] text-slate-500">
+                            <span className="truncate">
+                              {compactGrid
+                                ? `~${dpi} DPI`
+                                : `${page.widthPx}×${page.heightPx}px • ~${dpi} DPI`}
+                            </span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                disabled={Boolean(busyLabel)}
+                                onClick={() => void handleFlipPageHorizontal(page)}
+                                title="Flip horizontally"
+                                className="p-1 rounded-md border border-slate-200 bg-white text-slate-600 hover:text-indigo-700 hover:bg-indigo-50 disabled:opacity-40"
+                              >
+                                <FlipHorizontal2 className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setRepairAsset(page)}
+                                title="Touch Up / Repair page"
+                                className="p-1 rounded-md border border-slate-200 bg-white text-slate-600 hover:text-indigo-700 hover:bg-indigo-50"
+                              >
+                                <Eraser className="h-3 w-3" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              );
+            })()}
           </section>
         )}
 

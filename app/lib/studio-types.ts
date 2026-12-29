@@ -35,6 +35,16 @@ export interface MarginScanResult {
   hasSolidWhiteBorder?: boolean;
   hasCornerMark?: boolean;
   cornerFaintGrayRatio?: number;
+  inkDensity?: number;
+}
+
+export function getComplexityLevel(
+  inkDensity?: number
+): "simple" | "medium" | "detailed" | null {
+  if (typeof inkDensity !== "number" || Number.isNaN(inkDensity)) return null;
+  if (inkDensity < 0.09) return "simple";
+  if (inkDensity < 0.17) return "medium";
+  return "detailed";
 }
 
 export interface BookAsset {
@@ -49,6 +59,7 @@ export interface BookAsset {
   dHash?: string;
   marginScan?: MarginScanResult;
   approved: boolean;
+  caption?: string;
   promptNote: string;
   aiDisclosed: boolean;
 }
@@ -200,6 +211,7 @@ export interface BookProjectV2 {
   blankBackStyle: BlankBackStyle;
   fullBleedArt: boolean;
   autoPadEvenPages: boolean;
+  stampPageCaptions?: boolean;
   coverFitMode: CoverFitMode;
   coverPdfQuality: CoverPdfQuality;
   spineOverrideIn: string;
@@ -361,6 +373,7 @@ export function normalizeProject(raw: Partial<BookProjectV2> & { id: string }): 
         : "plain",
     fullBleedArt: raw.fullBleedArt ?? false,
     autoPadEvenPages: raw.autoPadEvenPages ?? true,
+    stampPageCaptions: raw.stampPageCaptions ?? false,
     coverFitMode: raw.coverFitMode ?? "cover",
     coverPdfQuality: raw.coverPdfQuality === "png" ? "png" : "jpeg92",
     spineOverrideIn: raw.spineOverrideIn ?? "",

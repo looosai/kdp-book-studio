@@ -399,4 +399,14 @@ describe("Compliance Scanner, Keywords, Duplicates & Score", () => {
     expect(normalizeProject({ id: "q-def" }).coverPdfQuality).toBe("jpeg92");
     expect(normalizeProject({ id: "q-png", coverPdfQuality: "png" }).coverPdfQuality).toBe("png");
   });
+
+  it("classifies ink complexity levels and defaults stampPageCaptions to false", async () => {
+    const { getComplexityLevel } = await import("../app/lib/studio-types");
+    expect(getComplexityLevel(undefined)).toBeNull();
+    expect(getComplexityLevel(0.05)).toBe("simple");
+    expect(getComplexityLevel(0.12)).toBe("medium");
+    expect(getComplexityLevel(0.24)).toBe("detailed");
+    expect(normalizeProject({ id: "cap-def" }).stampPageCaptions).toBe(false);
+    expect(normalizeProject({ id: "cap-on", stampPageCaptions: true }).stampPageCaptions).toBe(true);
+  });
 });

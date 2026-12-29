@@ -104,6 +104,8 @@ export async function analyzeImageDataUrl(dataUrl: string): Promise<{
   let rightTotal = 0;
   let cornerFaintGray = 0;
   let cornerTotal = 0;
+  let totalInkPixels = 0;
+  let totalScannedPixels = 0;
   let topWhite = 0;
   let bottomWhite = 0;
   let leftWhite = 0;
@@ -150,6 +152,8 @@ export async function analyzeImageDataUrl(dataUrl: string): Promise<{
         const lum = pixelLum(x, y);
         const isDark = lum < 160;
         const nearW = isNearWhite(x, y);
+        totalScannedPixels += 1;
+        if (lum < 140) totalInkPixels += 1;
         if (y < stripY) {
           topTotal += 1;
           if (isDark) topDark += 1;
@@ -222,6 +226,7 @@ export async function analyzeImageDataUrl(dataUrl: string): Promise<{
       hasSolidWhiteBorder: maxEdgeWhite > 0.96,
       hasCornerMark: cornerFaintGrayRatio > 0.022,
       cornerFaintGrayRatio,
+      inkDensity: totalScannedPixels ? totalInkPixels / totalScannedPixels : 0,
     },
   };
 }
@@ -679,6 +684,45 @@ export async function rotateBookAsset(
     widthPx: analysis.widthPx,
     heightPx: analysis.heightPx,
     hash: `${analysis.widthPx}x${analysis.heightPx}:${quickHash(rotatedUrl)}`,
+    dHash: analysis.dHash,
+    marginScan: analysis.marginScan,
+  };
+}
+
+/**
+ * Mirrors an illustration horizontally so characters can face inward toward the book spine.
+ */
+export async function flipBookAssetHorizontal(asset: BookAsset): Promise<BookAsset> {
+  const img = await loadHtmlImage(asset.dataUrl);
+  const w = Math.max(1, img.naturalWidth || asset.widthPx || 1000);
+  const h = Math.max(1, img.naturalHeight || asset.heightPx || 1300);
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return asset;
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, w, h);
+  ctx.translate(w, 0);
+  ctx.scale(-1, 1);
+  ctx.drawImage(img, 0, 0, w, h);
+
+  const flippedUrl = canvas.toDataURL("image/png");
+  const analysis = await analyzeImageDataUrl(flippedUrl).catch(() => ({
+    widthPx: w,
+    heightPx: h,
+    dHash: asset.dHash || "",
+    marginScan: asset.marginScan,
+  }));
+
+  return {
+    ...asset,
+    dataUrl: flippedUrl,
+    mimeType: "image/png",
+    widthPx: analysis.widthPx,
+    heightPx: analysis.heightPx,
+    hash: `${analysis.widthPx}x${analysis.heightPx}:${quickHash(flippedUrl)}`,
     dHash: analysis.dHash,
     marginScan: analysis.marginScan,
   };
