@@ -723,24 +723,66 @@ export default function KdpBookStudioPage() {
     updateProjectForId(activeProject.id, updater);
   }
 
+  function activateProject(nextId: string) {
+    setActiveId(nextId);
+    setSelectedIds([]);
+    setUndoStack([]);
+    setRedoStack([]);
+    setHighlightPage(null);
+    setRepairAsset(null);
+    setCoverTouchUpTarget(null);
+    setPageFilter("all");
+  }
+
   function createNewProject() {
     if (!currentUser) return;
     const id = makeUniqueId("proj");
+    const nextTitle = `New Book ${projects.length + 1}`;
     const item: BookProjectV2 = normalizeProject({
       ...makeStarterProject(currentUser.name, id, new Date().toISOString()),
-      title: `New Book ${projects.length + 1}`,
+      title: nextTitle,
       subtitle: "",
-      spineText: `New Book ${projects.length + 1}`,
+      spineText: nextTitle,
+      pages: [],
+      frontCover: null,
+      backCover: null,
+      templateOverlayDataUrl: null,
+      exports: [],
+      priceScenarios: [],
+      listing: {
+        ...DEFAULT_LISTING,
+        keywords: ["", "", "", "", "", "", ""],
+        descriptionHtml: "",
+      },
+      launchChecklist: { ...DEFAULT_LAUNCH_CHECKLIST },
       status: "Draft",
     });
     setProjects((prev) => [item, ...prev]);
-    setActiveId(id);
-    setSelectedIds([]);
+    activateProject(id);
     void saveProjectForUserToDb(currentUser.id, item);
     if (cloudStatus.available) {
       void pushProjectMetadataToCloud(currentUser.id, item);
     }
     setSection("new-book");
+    setBanner({
+      tone: "ok",
+      text: `Created blank book "${nextTitle}". Your previous book is safely saved in My Projects.`,
+    });
+  }
+
+  function handleNavigateSection(nextSection: SectionId) {
+    if (nextSection === "new-book") {
+      const isAlreadyBlankDraft =
+        activeProject.status === "Draft" &&
+        activeProject.pages.length === 0 &&
+        !activeProject.frontCover &&
+        !activeProject.backCover;
+      if (!isAlreadyBlankDraft) {
+        createNewProject();
+        return;
+      }
+    }
+    setSection(nextSection);
   }
 
   function duplicateProject(source: BookProjectV2) {
@@ -757,7 +799,7 @@ export default function KdpBookStudioPage() {
       })),
     };
     setProjects((prev) => [copy, ...prev]);
-    setActiveId(id);
+    activateProject(id);
     void saveProjectForUserToDb(currentUser.id, copy);
     if (cloudStatus.available) {
       void pushProjectMetadataToCloud(currentUser.id, copy);
@@ -783,8 +825,7 @@ export default function KdpBookStudioPage() {
       updatedAt: new Date().toISOString(),
     });
     setProjects((prev) => [nextBook, ...prev]);
-    setActiveId(id);
-    setSelectedIds([]);
+    activateProject(id);
     void saveProjectForUserToDb(currentUser.id, nextBook);
     if (cloudStatus.available) {
       void pushProjectMetadataToCloud(currentUser.id, nextBook);
@@ -818,7 +859,7 @@ export default function KdpBookStudioPage() {
     }
     const next = projects.filter((p) => p.id !== id);
     setProjects(next);
-    if (activeId === id) setActiveId(next[0].id);
+    if (activeId === id) activateProject(next[0].id);
     void deleteProjectForUserFromDb(currentUser.id, id);
     if (cloudStatus.available) {
       void deleteProjectFromCloud(currentUser.id, id);
@@ -1568,7 +1609,7 @@ export default function KdpBookStudioPage() {
       id: `nav-${item.id}`,
       label: `Go to ${t[item.labelKey]}`,
       group: "Navigation",
-      onRun: () => setSection(item.id),
+      onRun: () => handleNavigateSection(item.id),
     })),
     { id: "act-new", label: "Create New Project", group: "Actions", onRun: createNewProject },
     { id: "act-next-vol", label: "Clone Active Book as Next Volume", group: "Series", onRun: () => cloneAsNextVolume(activeProject) },
@@ -1584,8 +1625,7 @@ export default function KdpBookStudioPage() {
       label: `Switch to "${p.title}"`,
       group: "Projects",
       onRun: () => {
-        setActiveId(p.id);
-        setSelectedIds([]);
+        activateProject(p.id);
       },
     })),
   ];
@@ -1661,7 +1701,7 @@ export default function KdpBookStudioPage() {
                   key={item.id}
                   type="button"
                   onClick={() => {
-                    setSection(item.id);
+                    handleNavigateSection(item.id);
                     setMobileNavOpen(false);
                   }}
                   className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm transition ${
@@ -1749,8 +1789,7 @@ export default function KdpBookStudioPage() {
                       key={p.id}
                       type="button"
                       onClick={() => {
-                        setActiveId(p.id);
-                        setSelectedIds([]);
+                        activateProject(p.id);
                         setShowProjectSwitcher(false);
                       }}
                       className={`w-full text-left px-3 py-2 rounded-xl text-xs flex items-center justify-between ${
@@ -2001,8 +2040,7 @@ export default function KdpBookStudioPage() {
             projects={projects}
             activeId={activeProject.id}
             onOpen={(id) => {
-              setActiveId(id);
-              setSelectedIds([]);
+              activateProject(id);
               setSection("illustrations");
             }}
             onDuplicate={duplicateProject}
@@ -3520,7 +3558,7 @@ export default function KdpBookStudioPage() {
                     <span className="inline-block w-3 h-0.5 bg-indigo-500" /> Trim line
                   </span>
                   <span className="inline-flex items-center gap-1">
-                    <span className="inline-block w-3 border-t border-dashed border-emerald-500" /> 0.25&quot; Safe zone
+                    <span className="inline-block w-3 border-t border-dashed border-emerald-500" /> 0.375&quot; KDP Safe (from outer edge)
                   </span>
                 </span>
               )}

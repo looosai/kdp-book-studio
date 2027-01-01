@@ -405,7 +405,7 @@ export function SpreadPreview({
               {side !== "single" && (
                 <div
                   style={{ width: `${gutterPct}%` }}
-                  className={`pointer-events-none absolute inset-y-0 bg-rose-500/12 border-rose-500/60 ${
+                  className={`pointer-events-none absolute inset-y-0 bg-sky-500/12 border-sky-500/60 ${
                     side === "left"
                       ? "right-0 border-l border-dashed"
                       : "left-0 border-r border-dashed"
@@ -622,7 +622,7 @@ export function SpreadPreview({
           {showGuides && (
             <div className="hidden md:flex items-center gap-3 text-[10px] text-slate-400">
               <span className="inline-flex items-center gap-1">
-                <span className="inline-block w-2.5 h-2.5 rounded-xs bg-rose-500/35 border border-rose-500/70" />
+                <span className="inline-block w-2.5 h-2.5 rounded-xs bg-sky-500/30 border border-sky-400/80" />
                 Gutter
               </span>
               <span className="inline-flex items-center gap-1">
